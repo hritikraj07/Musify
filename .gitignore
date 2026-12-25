@@ -1,0 +1,44 @@
+# Gradle & build outputs
+.gradle/
+**/build/
+/build/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local machine & IDE files
+local.properties
+/local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Secrets, signing & environment files
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+.env
+.env.*
+iosApp/Configuration/Secrets.xcconfig
+iosApp/Musify.xcodeproj/xcuserdata/
+
+# Local databases, logs & dumps
+*.db
+*.db-shm
+*.db-wal
+*.hprof
+*.log
+hs_err_pid*.log
+replay_pid*.log
+build/musify-auth-users.json
+
+# External research / reference repositories
+Android_Research/

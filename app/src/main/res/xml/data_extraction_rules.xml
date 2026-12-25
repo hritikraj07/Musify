@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Exclude Keystore-bound encrypted credentials, API keys, temp URLs, and offline downloads -->
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="database" path="musify_local.db-wal" />
+        <exclude domain="database" path="musify_local.db-shm" />
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Exclude Keystore-bound encrypted files that cannot decrypt on a different device -->
+        <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="database" path="musify_local.db-wal" />
+        <exclude domain="database" path="musify_local.db-shm" />
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

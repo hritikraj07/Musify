@@ -1,0 +1,31 @@
+# Copy optional configuration into local.properties (never commit real secrets).
+# sdk.dir is managed automatically by Android Studio.
+JAMENDO_CLIENT_ID=
+AUDIUS_API_KEY=
+MUSIXMATCH_API_KEY=
+# Optional custom YouLyPlus / LyricsPlus mirror base URL (defaults to https://lyricsplus.binimum.org):
+YOULYPLUS_BASE_URL=
+# Optional Discogs personal access token for enriched release metadata & artwork (60 req/min):
+DISCOGS_TOKEN=
+# YouTube Data API v3 key for metadata discovery & trending charts:
+YOUTUBE_API_KEY=YOUR_API_KEY_HERE
+# Optional authorized custom audio streaming backend base URL (expects GET /search?q=<query>):
+AUDIO_API_BASE_URL=
+
+# Email OTP Auth Backend base URL reachable from app/emulator (e.g. http://10.0.2.2:8080 for Android emulator):
+AUTH_BACKEND_BASE_URL=
+
+# Server environment variables for running :backend-auth:run:
+# Option A (SMTP):
+#   MUSIFY_SMTP_HOST=smtp.gmail.com
+#   MUSIFY_SMTP_PORT=587
+#   MUSIFY_SMTP_USERNAME=your-account@example.com
+#   MUSIFY_SMTP_PASSWORD=your-app-password
+#   MUSIFY_EMAIL_FROM=noreply@example.com
+#   MUSIFY_SMTP_STARTTLS=true
+# Option B (Resend HTTP API):
+#   MUSIFY_RESEND_API_KEY=re_xxxxxxxxx
+#   MUSIFY_EMAIL_FROM=noreply@example.com
+# Optional:
+#   PORT=8080
+#   MUSIFY_AUTH_STORE_PATH=build/musify-auth-users.json

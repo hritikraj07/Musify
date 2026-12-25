@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Optically centered MUSIFY beamed M-Note emblem inside 66dp adaptive safe zone (center 54,54) -->
+    <group
+        android:translateX="0.96"
+        android:translateY="0.46">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M45.14,62.60 C46.23,65.59 43.78,69.23 39.67,70.72 C35.57,72.22 31.36,71.01 30.27,68.02 C29.18,65.02 31.63,61.39 35.73,59.89 C39.84,58.40 44.05,59.61 45.14,62.60 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M75.24,62.60 C76.33,65.59 73.88,69.23 69.77,70.72 C65.67,72.22 61.46,71.01 60.37,68.02 C59.28,65.02 61.73,61.39 65.83,59.89 C69.94,58.40 74.15,59.61 75.24,62.60 Z" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="6.54"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M42.69,63.93 L42.69,38.99 L57.74,52.75 L72.79,38.99 L72.79,63.93" />
+    </group>
+</vector>

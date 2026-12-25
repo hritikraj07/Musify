@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude Keystore-encrypted accounts/credentials, ephemeral session URLs, caches, and downloaded media files -->
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="downloads/" />
+    <exclude domain="database" path="musify_local.db-wal" />
+    <exclude domain="database" path="musify_local.db-shm" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>
