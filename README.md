@@ -101,23 +101,22 @@ All API keys are optional and read from gitignored `local.properties` or environ
 | `YOUTUBE_API_KEY` | YouTube Data API v3 key (metadata/charts) | Optional |
 | `AUDIO_API_BASE_URL` | Connects your own authorized full-track audio backend | Optional |
 | `AUTH_BACKEND_BASE_URL` | Connects the optional `:backend-auth` OTP server | Optional |
+| `SPOTIFY_CLIENT_ID` | Enables official Spotify OAuth 2.0 PKCE playlist importing (no client secret) | Optional |
+| `SYNC_BACKEND_BASE_URL` | Default server URL for real-time Listen Together (`/ws/listen-together`) | Optional |
 
 Full provider capabilities and licensing details live in [`docs/PROVIDER_ECOSYSTEM.md`](docs/PROVIDER_ECOSYSTEM.md).
 
 ## Current Limitations & Known Status
 
+- **External configuration:** Official Spotify playlist import requires `SPOTIFY_CLIENT_ID` with redirect URI `musify://spotify-callback` registered in the Spotify Developer Dashboard. Listen Together requires deploying `:backend-auth` (or providing a reachable `SYNC_BACKEND_BASE_URL` / `AUTH_BACKEND_BASE_URL`). Both screens honestly report missing configuration rather than simulating fake results.
 - **Commercial copyrighted catalogs:** Without a licensed full-track backend (`AUDIO_API_BASE_URL`), commercial Bollywood/major-label tracks not available on open catalogs (`Free To Use`, `Audius`, `Jamendo`, `Internet Archive`) legitimately play 30-second iTunes previews and cannot be downloaded offline.
 - **ccMixter:** As of 2026-12-26, `ccmixter.org/api/query` returned HTTP 200 with an empty `0`-byte `text/html` body during live probes; the adapter remains intact for when the service recovers.
-- **Physical-device testing:** Playback and offline downloads are verified on the Android 17 emulator (`Medium_Phone_API_37.0`). Physical handset testing (e.g., OEM battery policies, lock-screen media controls on OnePlus/OxygenOS, Bluetooth headset buttons) is still pending.
+- **Physical-device testing:** Verification runs on the Android 17 emulator (`Medium_Phone_API_37.0`). Physical handset testing (e.g., OEM battery policies, lock-screen media controls on OnePlus/OxygenOS, Bluetooth headset buttons, two-device Listen Together) is still pending.
 - **iOS build:** Source modules exist (`:platform-ios`, `iosApp/`), but Xcode compilation and signing require macOS.
 
-## Roadmap (Planned — Not Yet Implemented)
+## License & Third-Party Notices
 
-- **Listening Statistics & Wrapped UI** built on the existing Room `listening_events` telemetry table via a pure-JVM analytics engine.
-- **Official Spotify Playlist Importing** using OAuth 2.0 Authorization Code with PKCE (`SPOTIFY_CLIENT_ID` only, zero client secret in APK) matched against authorized Musify providers.
-- **Listen Together** synchronized listening rooms backed by a deployed Ktor WebSocket server.
-- **Download Resilience Upgrades** inspired by our Echo Music architectural study ([`ECHO_FEATURES_IMPLEMENTATION.md`](ECHO_FEATURES_IMPLEMENTATION.md)): chunked range truncation detection, URL-eviction on retry, separate `429`/`503` backoff, head-protected LRU eviction, and corrupt-download fallback.
-- **Play Billing / StoreKit** server-verified subscription entitlements.
+Musify is distributed under the **GNU General Public License v3.0 ([`LICENSE`](LICENSE))** because it adapts theme tokens and Home/Search UI patterns from **Echo Music** (`EchoMusicApp/Echo-Music`, `v1.4.13`, GPL-3.0). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/ECHO_PARITY_MATRIX.md`](docs/ECHO_PARITY_MATRIX.md) for full attribution, exact reference commit hashes, and components explicitly excluded (`YTPlayerUtils`, cipher/signature extraction, and `sp_dc` cookie scraping).
 
 ## Supporting Documentation
 

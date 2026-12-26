@@ -74,11 +74,12 @@ flowchart LR
 Room database (`musify_local.db`, exported schema enabled, explicit migrations `1→2→3→4`):
 - Library & history: `liked_tracks`, `play_history`, `playlists`, `playlist_tracks`, `followed_artists`, `saved_albums`, `search_history`, `playlist_playback_state`.
 - Caching & downloads: `catalog_cache`, `lyrics_cache`, `downloaded_tracks`.
-- Telemetry & recommendations: `listening_events` (indexed by `timestampMs` & `canonicalKey`, 90-day retention), `recommendation_history`, `chart_snapshots`, `taste_profile_cache`.
-- Preferences & guest state: `DataStore` + `AndroidKeyStore` HMAC-signed guest play counter (`KeystoreBackedAccountStore`).
+- Telemetry & recommendations: `listening_events` (indexed by `timestampMs` & `canonicalKey`, 400-day retention powering `ListeningAnalyticsEngine` & Wrapped UI), `recommendation_history`, `chart_snapshots`, `taste_profile_cache`.
+- Preferences & guest state: `DataStore` + `AndroidKeyStore` HMAC-signed guest play counter (`KeystoreBackedAccountStore`) + isolated AES-256-GCM Spotify token store (`AndroidSpotifyTokenStore`).
 
 ## Security & Secret Handling
 
-- Provider keys (`JAMENDO_CLIENT_ID`, `DISCOGS_TOKEN`, `AUDIUS_API_KEY`, `MUSIXMATCH_API_KEY`, `YOUTUBE_API_KEY`, `YOULYPLUS_BASE_URL`, `AUDIO_API_BASE_URL`, `AUTH_BACKEND_BASE_URL`) are injected at build time from gitignored `local.properties` or environment variables into `BuildConfig`.
+- Provider keys (`JAMENDO_CLIENT_ID`, `DISCOGS_TOKEN`, `AUDIUS_API_KEY`, `MUSIXMATCH_API_KEY`, `YOUTUBE_API_KEY`, `YOULYPLUS_BASE_URL`, `AUDIO_API_BASE_URL`, `AUTH_BACKEND_BASE_URL`, `SPOTIFY_CLIENT_ID`, `SYNC_BACKEND_BASE_URL`) are injected at build time from gitignored `local.properties` or environment variables into `BuildConfig`.
 - Zero API keys, keystores, or client secrets are committed to source control.
-- Future Spotify playlist importing must use official OAuth 2.0 PKCE without embedding a client secret in the APK.
+- Official Spotify playlist import uses OAuth 2.0 PKCE (`musify://spotify-callback`) with zero client secret in the APK and never downloads Spotify audio.
+- Real-time Listen Together rooms run on `/ws/listen-together` (+ `GET /sync/rooms/{code}`) inside `:backend-auth` with server-authoritative state, private approval, host RBAC, sequence checks, `BUFFER_WAIT`/`BUFFER_READY`, and rate limiting.

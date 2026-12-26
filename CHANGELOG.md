@@ -2,6 +2,22 @@
 
 All notable changes verified in the initial published repository baseline of **Musify**.
 
+## [Unreleased] - 2026-12-26
+
+### Added
+- **Echo Music Theme, Home & Search Migration (GPL-3.0):** Extracted actual design tokens from `EchoMusicApp/Echo-Music` `v1.4.13` (`#ED5564` seed, `#121212` dark / `#FAFAFA` light canvas, `#1E1E1E` / `#282828` surfaces, `24dp`–`28dp` radii, flat `0dp` elevation, M3 `surfaceContainer*`), added Echo-style Home filter chip bar with circular **Surprise me** shuffle button and 2-column quick-access shortcut grid, added Echo-style `24sp` bold **Search** header + `56dp` stadium-pill bar + full-width **Charts** banner, and synced `WrappedCardSharer` palette.
+- **GPL-3.0 Compliance & Parity Docs:** Added verbatim GNU GPL-3.0 [`LICENSE`](LICENSE), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and [`docs/ECHO_PARITY_MATRIX.md`](docs/ECHO_PARITY_MATRIX.md). Explicitly excluded `YTPlayerUtils`/cipher extraction and `sp_dc` cookie scraping.
+- **Playback duration & source resilience:** Pure-JVM `PlaybackDurationPolicy` separating display duration from premature end-of-track cutoff recovery (without retry-looping genuine previews), `refusedUrls` (10 min TTL) & `rateLimitedProviders` (2 min cooldown) in `AudioSourceResolverImpl` with `res-<seq>` correlation IDs, enforced in both `resolveProviderUrl` and `findVerifiedFullLengthMatch`.
+- **Download Manager overhaul:** Filter chips (`All`, `Active`, `Paused`, `Completed`, `Failed`), **Verify files** integrity audit (audio magic-byte check + orphan `.part` cleanup + broken-entry removal), **Retry failed**, byte-exact completion check, `markUrlRefused` on HTTP `401/403/404/410`/truncation, `markProviderRateLimited` on `429/503`, and fixed completed-row options icon (`MoreVert`).
+- **Official Spotify Playlist Import (OAuth 2.0 PKCE):** `SpotifyPkceGenerator` (RFC 7636 S256 via existing `:core` `Sha256`/`PlatformSecureRandom`), `SpotifyPkceClient` (zero client secret, paginated playlist/track fetch, auto-refresh), `SpotifyPlaylistImporter` (strict multi-field matching rejecting title-only artist mismatches, karaoke penalty, duplicate detection, manual candidate selection, ordered playlist creation), AES-256-GCM `AndroidSpotifyTokenStore`, `SpotifyImportViewModel` + `SpotifyImportScreen`, and `musify://spotify-callback` deep link.
+- **Listen Together (Ktor WebSocket backend + client + UI):** Server-authoritative `ListenTogetherHub` mounted on `/ws/listen-together` and `GET /sync/rooms/{code}` inside `:backend-auth` (private room approval, host authorization, `allowParticipantControl`, stale sequence rejection, `BUFFER_WAIT`/`BUFFER_READY` barrier, rate limiting, token reconnect, host auto-transfer), `KtorListenTogetherClient`, `ListenTogetherViewModel` + `ListenTogetherScreen`, and `musify://listen-together` deep link.
+- **Listening Statistics & Wrapped:** Pure-JVM `ListeningAnalyticsEngine` (Hinnant integer date math, `eventId` + 60s window deduplication, timezone-aware ranges, streaks, rankings, honest 3-play personality threshold), Room `listening_events` retention raised from 90d to 400d (zero schema break), `StatsAndWrappedScreen` (Statistics dashboard + 5-slide Wrapped `HorizontalPager` + delete listening history), and `WrappedCardSharer` (1080×1920 Canvas PNG shared via `FileProvider`).
+
+### Verified
+- `98/98` automated tests passing (`:core:jvmTest` 8, `:domain:jvmTest` 15, `:data:jvmTest` 62, `:feature-lyrics:jvmTest` 1, `:backend-auth:test` 12 including real localhost Ktor CIO WebSocket 2-client test).
+- `:app:assembleDebug` (`app-debug.apk`, `30,752,248` bytes) and `:app:lintDebug` (`0` errors, `25` warnings).
+- REA MCP `inspect_artifact` static APK inventory (`sha256: 9d1aa61296d33bced84f95cc4d97cb440ec0562670ca784e6e5cf7b28b231136`, `523` nodes, `607` occurrences, `0` integrity contradictions).
+
 ## [1.0.0-dev] - 2026-12-26 (Initial Tracked Baseline)
 
 ### Added
