@@ -60,3 +60,21 @@ private fun HttpClientConfig<*>.configureMusifyClient() {
         headers.append(HttpHeaders.Accept, "application/json")
     }
 }
+
+/**
+ * Dedicated Ktor HttpClient with WebSockets installed for real-time Listen Together sync.
+ */
+fun createMusifyWebSocketHttpClient(
+    engineFactory: HttpClientEngineFactory<*> = createPlatformHttpClientEngine()
+): HttpClient = HttpClient(engineFactory) {
+    install(io.ktor.client.plugins.websocket.WebSockets) {
+        pingIntervalMillis = 20_000L
+    }
+    install(HttpTimeout) {
+        connectTimeoutMillis = 12_000L
+        socketTimeoutMillis = 60_000L
+    }
+    defaultRequest {
+        headers.append(HttpHeaders.UserAgent, "MUSIFY/1.0 (ListenTogether)")
+    }
+}

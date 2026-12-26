@@ -1,5 +1,7 @@
 package com.musify.backend.auth
 
+import com.musify.backend.sync.ClientSessionSink
+import com.musify.backend.sync.ListenTogetherHub
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -18,6 +20,14 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -26,6 +36,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.seconds
 
 @Serializable
 data class RequestOtpBody(
@@ -149,7 +160,8 @@ fun Application.configureMusifyAuthRoutes(
     emailConfigured: Boolean,
     trustProxy: Boolean = System.getenv("MUSIFY_TRUST_PROXY")?.equals("true", ignoreCase = true) == true,
     metricsToken: String? = System.getenv("MUSIFY_METRICS_TOKEN")?.trim()?.takeIf { it.isNotEmpty() },
-    latencyTracker: AuthLatencyTracker = AuthLatencyTracker()
+    latencyTracker: AuthLatencyTracker = AuthLatencyTracker(),
+    syncHub: ListenTogetherHub = ListenTogetherHub()
 ) {
     install(ContentNegotiation) {
         json(
@@ -158,6 +170,12 @@ fun Application.configureMusifyAuthRoutes(
                 encodeDefaults = true
             }
         )
+    }
+    install(WebSockets) {
+        pingPeriod = 20.seconds
+        timeout = 30.seconds
+        maxFrameSize = 256L * 1024L
+        masking = false
     }
 
     suspend fun timedRoute(call: ApplicationCall, route: String, block: suspend (String) -> Int) {
@@ -177,6 +195,35 @@ fun Application.configureMusifyAuthRoutes(
     routing {
         get("/health") {
             call.respond(HttpStatusCode.OK, HealthBody(status = "ok", emailConfigured = emailConfigured))
+        }
+
+        get("/sync/rooms/{code}") {
+            val code = call.parameters["code"].orEmpty()
+            val info = syncHub.getPublicRoomInfo(code)
+                ?: return@get call.respond(HttpStatusCode.NotFound, ErrorBody("ROOM_NOT_FOUND", "Room not found."))
+            call.respond(HttpStatusCode.OK, info)
+        }
+
+        webSocket("/ws/listen-together") {
+            val connId = "ws_${UUID.randomUUID()}"
+            val sink = object : ClientSessionSink {
+                override val connectionId: String = connId
+                override suspend fun sendJson(payload: String) {
+                    send(Frame.Text(payload))
+                }
+                override suspend fun close(reason: String) {
+                    this@webSocket.close(CloseReason(CloseReason.Codes.NORMAL, reason.take(120)))
+                }
+            }
+            try {
+                for (frame in incoming) {
+                    if (frame is Frame.Text) {
+                        syncHub.handleMessage(sink, frame.readText())
+                    }
+                }
+            } finally {
+                syncHub.handleDisconnect(connId)
+            }
         }
 
         get("/metrics/summary") {
