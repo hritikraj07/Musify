@@ -45,6 +45,9 @@ interface ListenTogetherClient {
     val state: StateFlow<ListenTogetherClientState>
 
     fun defaultServerUrl(): String
+    suspend fun connect(serverUrl: String): AppResult<Unit> = AppResult.Success(Unit)
+    suspend fun disconnect() {}
+    suspend fun reconnectIfNeeded() {}
     suspend fun createRoom(
         serverUrl: String,
         displayName: String,

@@ -13,6 +13,7 @@ import com.musify.domain.model.TrackSourceType
 import com.musify.domain.repository.AccountAndEntitlementRepository
 import com.musify.domain.repository.ListenTogetherClient
 import com.musify.domain.repository.PlaybackController
+import com.musify.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,31 +26,48 @@ import kotlin.math.abs
 
 data class ListenTogetherUiState(
     val clientState: ListenTogetherClientState = ListenTogetherClientState(),
+    val configuredServerUrl: String = "",
     val serverUrlInput: String = "",
+    val isEditingServer: Boolean = true,
+    val isConnectingServer: Boolean = false,
     val displayNameInput: String = "",
     val roomCodeInput: String = "",
     val isPrivateRoom: Boolean = true,
     val allowParticipantControl: Boolean = false,
     val localErrorMessage: String? = null
-)
+) {
+    val requiresServerSetup: Boolean
+        get() = configuredServerUrl.isBlank() || isEditingServer
+}
 
 /**
  * Bridges real-time Listen Together WebSocket room state with Musify's native [PlaybackController].
- * Verifies stream compatibility before syncing remote tracks and avoids applying echo updates.
+ * Persists user-configured server URLs via [SettingsRepository], verifies server connectivity
+ * before saving, enforces monotonic sync sequence numbers, and prevents echo playback loops.
  */
 class ListenTogetherViewModel(
     private val client: ListenTogetherClient,
     private val playbackController: PlaybackController,
-    private val accountRepository: AccountAndEntitlementRepository
+    private val accountRepository: AccountAndEntitlementRepository,
+    private val settingsRepository: SettingsRepository? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastAppliedSequence: Long = -1L
+    private var lastAppliedRoomCode: String? = null
     private var lastBufferReadyTrackId: String? = null
+    private var isApplyingRemoteSync: Boolean = false
+
+    private val initialUrl: String = (
+        settingsRepository?.settings?.value?.listenTogetherServerUrl?.takeIf { it.isNotBlank() }
+            ?: client.defaultServerUrl()
+        ).trim()
 
     private val _uiState = MutableStateFlow(
         ListenTogetherUiState(
             clientState = client.state.value,
-            serverUrlInput = client.defaultServerUrl(),
+            configuredServerUrl = initialUrl,
+            serverUrlInput = initialUrl,
+            isEditingServer = initialUrl.isBlank(),
             displayNameInput = accountRepository.currentUser.value?.displayName.orEmpty()
         )
     )
@@ -60,16 +78,36 @@ class ListenTogetherViewModel(
             client.state.collect { st ->
                 _uiState.update { it.copy(clientState = st) }
                 val room = st.room
-                if (room != null && room.sequence != lastAppliedSequence) {
-                    val prevSeq = lastAppliedSequence
-                    lastAppliedSequence = room.sequence
-                    if (!st.isHost || prevSeq == -1L) {
-                        applyRemoteRoomState(st, room)
+                if (room != null) {
+                    val isNewRoom = room.roomCode != lastAppliedRoomCode
+                    if (isNewRoom || room.sequence > lastAppliedSequence) {
+                        val prevSeq = if (isNewRoom) -1L else lastAppliedSequence
+                        lastAppliedRoomCode = room.roomCode
+                        lastAppliedSequence = room.sequence
+                        if (!st.isHost || prevSeq == -1L) {
+                            applyRemoteRoomState(st, room)
+                        }
                     }
-                }
-                if (room == null) {
+                } else {
+                    lastAppliedRoomCode = null
                     lastAppliedSequence = -1L
                     lastBufferReadyTrackId = null
+                }
+            }
+        }
+        settingsRepository?.let { repo ->
+            scope.launch {
+                repo.settings.collect { settings ->
+                    val saved = settings.listenTogetherServerUrl.trim()
+                    if (saved.isNotBlank() && saved != _uiState.value.configuredServerUrl) {
+                        _uiState.update {
+                            it.copy(
+                                configuredServerUrl = saved,
+                                serverUrlInput = if (it.isEditingServer && it.serverUrlInput.isNotBlank()) it.serverUrlInput else saved,
+                                isEditingServer = if (it.configuredServerUrl.isBlank()) false else it.isEditingServer
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -90,6 +128,92 @@ class ListenTogetherViewModel(
     fun setPrivateRoom(value: Boolean) = _uiState.update { it.copy(isPrivateRoom = value) }
     fun setAllowParticipantControl(value: Boolean) = _uiState.update { it.copy(allowParticipantControl = value) }
 
+    fun openServerConfig() {
+        _uiState.update {
+            it.copy(
+                isEditingServer = true,
+                serverUrlInput = it.configuredServerUrl.ifBlank { it.serverUrlInput },
+                localErrorMessage = null
+            )
+        }
+    }
+
+    fun cancelServerConfig(onExitIfUnconfigured: () -> Unit = {}) {
+        val hasSaved = _uiState.value.configuredServerUrl.isNotBlank()
+        if (hasSaved) {
+            _uiState.update {
+                it.copy(
+                    isEditingServer = false,
+                    serverUrlInput = it.configuredServerUrl,
+                    localErrorMessage = null
+                )
+            }
+        } else {
+            onExitIfUnconfigured()
+        }
+    }
+
+    fun connectToServer() {
+        val target = _uiState.value.serverUrlInput.trim()
+        if (target.isEmpty()) {
+            _uiState.update { it.copy(localErrorMessage = "Enter a Listen Together server URL.") }
+            return
+        }
+        scope.launch {
+            _uiState.update { it.copy(isConnectingServer = true, localErrorMessage = null) }
+            client.clearMessages()
+            when (val res = client.connect(target)) {
+                is AppResult.Success -> {
+                    val confirmedUrl = client.state.value.serverUrl.ifBlank { target }
+                    settingsRepository?.setListenTogetherServerUrl(confirmedUrl)
+                    _uiState.update {
+                        it.copy(
+                            configuredServerUrl = confirmedUrl,
+                            serverUrlInput = confirmedUrl,
+                            isEditingServer = false,
+                            isConnectingServer = false,
+                            localErrorMessage = null
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isConnectingServer = false,
+                            localErrorMessage = res.error.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun disconnectFromServer() {
+        scope.launch {
+            client.disconnect()
+            _uiState.update { it.copy(localErrorMessage = null) }
+        }
+    }
+
+    fun removeSavedServer() {
+        scope.launch {
+            client.leaveRoom()
+            settingsRepository?.setListenTogetherServerUrl("")
+            _uiState.update {
+                it.copy(
+                    configuredServerUrl = "",
+                    serverUrlInput = "",
+                    isEditingServer = true,
+                    localErrorMessage = null
+                )
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        scope.launch { client.reconnectIfNeeded() }
+    }
+
     fun applyDeepLinkRoomCode(code: String) {
         val cleaned = code.trim().uppercase().filter { it.isLetterOrDigit() }.take(6)
         if (cleaned.length == 6) {
@@ -99,11 +223,16 @@ class ListenTogetherViewModel(
 
     fun createRoom() {
         val snapshot = _uiState.value
+        val activeUrl = snapshot.configuredServerUrl.ifBlank { snapshot.serverUrlInput }.trim()
+        if (activeUrl.isEmpty()) {
+            _uiState.update { it.copy(isEditingServer = true, localErrorMessage = "Configure a Listen Together server URL first.") }
+            return
+        }
         val pb = playbackController.playbackState.value
         scope.launch {
             _uiState.update { it.copy(localErrorMessage = null) }
             val res = client.createRoom(
-                serverUrl = snapshot.serverUrlInput,
+                serverUrl = activeUrl,
                 displayName = snapshot.displayNameInput,
                 isPrivate = snapshot.isPrivateRoom,
                 allowParticipantControl = snapshot.allowParticipantControl,
@@ -120,10 +249,15 @@ class ListenTogetherViewModel(
 
     fun joinRoom() {
         val snapshot = _uiState.value
+        val activeUrl = snapshot.configuredServerUrl.ifBlank { snapshot.serverUrlInput }.trim()
+        if (activeUrl.isEmpty()) {
+            _uiState.update { it.copy(isEditingServer = true, localErrorMessage = "Configure a Listen Together server URL first.") }
+            return
+        }
         scope.launch {
             _uiState.update { it.copy(localErrorMessage = null) }
             val res = client.joinRoom(
-                serverUrl = snapshot.serverUrlInput,
+                serverUrl = activeUrl,
                 roomCode = snapshot.roomCodeInput,
                 displayName = snapshot.displayNameInput
             )
@@ -164,6 +298,7 @@ class ListenTogetherViewModel(
     }
 
     fun broadcastCurrentTrack() {
+        if (isApplyingRemoteSync) return
         val pb = playbackController.playbackState.value
         val cur = pb.currentTrack ?: return
         scope.launch {
@@ -178,6 +313,7 @@ class ListenTogetherViewModel(
     }
 
     fun broadcastPlayPause() {
+        if (isApplyingRemoteSync) return
         val pb = playbackController.playbackState.value
         val action = if (pb.isPlaying) {
             ListenTogetherPlaybackActionType.PAUSE
@@ -195,6 +331,7 @@ class ListenTogetherViewModel(
     }
 
     fun broadcastSeek(positionMs: Long) {
+        if (isApplyingRemoteSync) return
         scope.launch {
             playbackController.seekTo(positionMs)
             client.sendPlaybackAction(
@@ -216,7 +353,6 @@ class ListenTogetherViewModel(
     private suspend fun applyRemoteRoomState(st: ListenTogetherClientState, room: ListenTogetherRoomState) {
         val remoteTrack = room.currentTrack ?: return
         val streamUrl = remoteTrack.streamUrl
-        // Playback compatibility check: never pretend a local-only or non-streamable track plays remotely.
         if (streamUrl.isNullOrBlank() || (!streamUrl.startsWith("https://") && !streamUrl.startsWith("http://"))) {
             client.setExternalTrackCompatibilityWarning(
                 "\"${remoteTrack.title}\" is not available as a shared HTTPS stream (local-only or incompatible source)."
@@ -225,37 +361,42 @@ class ListenTogetherViewModel(
         }
         client.setExternalTrackCompatibilityWarning(null)
 
-        val pb = playbackController.playbackState.value
-        val projectedPos = client.computeProjectedPositionMs(room.positionMs, room.serverTimestampMs, room.isPlaying)
+        isApplyingRemoteSync = true
+        try {
+            val pb = playbackController.playbackState.value
+            val projectedPos = client.computeProjectedPositionMs(room.positionMs, room.serverTimestampMs, room.isPlaying)
 
-        if (pb.currentTrack?.id != remoteTrack.id) {
-            val mapped = remoteTrack.toTrack()
-            playbackController.playTrack(mapped, listOf(mapped))
-            if (projectedPos > 1_500L) {
-                playbackController.seekTo(projectedPos)
+            if (pb.currentTrack?.id != remoteTrack.id) {
+                val mapped = remoteTrack.toTrack()
+                playbackController.playTrack(mapped, listOf(mapped))
+                if (projectedPos > 1_500L) {
+                    playbackController.seekTo(projectedPos)
+                }
+                if (!room.isPlaying || room.waitingForBufferUserIds.isNotEmpty()) {
+                    playbackController.pause()
+                }
+                if (room.waitingForBufferUserIds.contains(st.selfUserId) && lastBufferReadyTrackId != remoteTrack.id) {
+                    lastBufferReadyTrackId = remoteTrack.id
+                    client.sendBufferReady(remoteTrack.id)
+                }
+            } else {
+                val driftMs = abs(pb.positionMs - projectedPos)
+                if (driftMs > SYNC_DRIFT_THRESHOLD_MS) {
+                    playbackController.seekTo(projectedPos)
+                }
+                if (room.waitingForBufferUserIds.contains(st.selfUserId) && lastBufferReadyTrackId != remoteTrack.id) {
+                    lastBufferReadyTrackId = remoteTrack.id
+                    client.sendBufferReady(remoteTrack.id)
+                }
+                val shouldPlay = room.isPlaying && room.waitingForBufferUserIds.isEmpty()
+                if (shouldPlay && pb.status != PlaybackStatus.PLAYING && pb.status != PlaybackStatus.BUFFERING) {
+                    playbackController.togglePlayPause()
+                } else if (!shouldPlay && pb.isPlaying) {
+                    playbackController.pause()
+                }
             }
-            if (!room.isPlaying || room.waitingForBufferUserIds.isNotEmpty()) {
-                playbackController.pause()
-            }
-            if (room.waitingForBufferUserIds.contains(st.selfUserId) && lastBufferReadyTrackId != remoteTrack.id) {
-                lastBufferReadyTrackId = remoteTrack.id
-                client.sendBufferReady(remoteTrack.id)
-            }
-        } else {
-            val driftMs = abs(pb.positionMs - projectedPos)
-            if (driftMs > SYNC_DRIFT_THRESHOLD_MS) {
-                playbackController.seekTo(projectedPos)
-            }
-            if (room.waitingForBufferUserIds.contains(st.selfUserId) && lastBufferReadyTrackId != remoteTrack.id) {
-                lastBufferReadyTrackId = remoteTrack.id
-                client.sendBufferReady(remoteTrack.id)
-            }
-            val shouldPlay = room.isPlaying && room.waitingForBufferUserIds.isEmpty()
-            if (shouldPlay && pb.status != PlaybackStatus.PLAYING && pb.status != PlaybackStatus.BUFFERING) {
-                playbackController.togglePlayPause()
-            } else if (!shouldPlay && pb.isPlaying) {
-                playbackController.pause()
-            }
+        } finally {
+            isApplyingRemoteSync = false
         }
     }
 
@@ -275,6 +416,7 @@ class ListenTogetherViewModel(
             artwork = ArtworkUrls(small = artworkUrl, medium = artworkUrl, large = artworkUrl),
             streamUrl = streamUrl,
             isPreviewOnly = isPreviewOnly,
+            isDownloadable = false,
             sourceType = TrackSourceType.STREAMING
         )
     }

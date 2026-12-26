@@ -189,6 +189,7 @@ interface SettingsRepository {
     suspend fun setAutoplayRadioEnabled(enabled: Boolean) {}
     suspend fun setCrossfadeSeconds(seconds: Int)
     suspend fun setSkipSilenceEnabled(enabled: Boolean) {}
+    suspend fun setListenTogetherServerUrl(url: String) {}
     suspend fun updateProviderCredentials(
         jamendoClientId: String,
         audiusApiKey: String,

@@ -2,7 +2,9 @@ package com.musify.feature.lyrics
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -80,8 +83,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -91,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musify.core.text.splitGraphemeClusters
@@ -148,9 +156,105 @@ fun LyricsScreen(
     val midBackdrop = lerp(animatedTint, Color(0xFF0A0D12), 0.22f)
     val bottomBackdrop = lerp(animatedTint, Color(0xFF080A0E), 0.62f)
 
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 96.dp.toPx() }
+    val topBarDismissThresholdPx = with(density) { 68.dp.toPx() }
+    val maxVisualPullPx = with(density) { 120.dp.toPx() }
+
+    val overscrollPolicy = remember(dismissThresholdPx) {
+        LyricsDismissGesturePolicy(dismissThresholdPx = dismissThresholdPx)
+    }
+    var rawPullDownPx by remember { mutableFloatStateOf(0f) }
+    val animatedPullPx by animateFloatAsState(
+        targetValue = rawPullDownPx,
+        animationSpec = if (reduceMotion || rawPullDownPx > 0f) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "lyrics_pull_down"
+    )
+
+    // NestedScrollConnection ONLY reacts to unconsumed downward overscroll at the very top
+    // of lyrics so long lyrics scroll naturally without accidental closes.
+    val lyricsNestedScroll = remember(overscrollPolicy, onClose) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // If user pulls back upward while partially pulling down to dismiss, retract cleanly.
+                if (available.y < 0f && rawPullDownPx > 0f) {
+                    val consumed = available.y.coerceAtLeast(-rawPullDownPx)
+                    rawPullDownPx = (rawPullDownPx + consumed).coerceAtLeast(0f)
+                    overscrollPolicy.onPullDelta(available.x, available.y, allowDismiss = true)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && consumed.y == 0f) {
+                    val shouldDismiss = overscrollPolicy.onPullDelta(
+                        dx = available.x,
+                        dy = available.y,
+                        allowDismiss = true
+                    )
+                    rawPullDownPx = overscrollPolicy.accumulatedPullPx.coerceAtMost(maxVisualPullPx * 2f)
+                    if (shouldDismiss) {
+                        rawPullDownPx = 0f
+                        overscrollPolicy.reset()
+                        onClose()
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                rawPullDownPx = 0f
+                overscrollPolicy.reset()
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val nonScrollableDismissModifier = Modifier.pointerInput(onClose, topBarDismissThresholdPx) {
+        val policy = LyricsDismissGesturePolicy(dismissThresholdPx = topBarDismissThresholdPx)
+        detectVerticalDragGestures(
+            onDragStart = {
+                policy.reset()
+                rawPullDownPx = 0f
+            },
+            onDragCancel = {
+                policy.reset()
+                rawPullDownPx = 0f
+            },
+            onDragEnd = {
+                policy.reset()
+                rawPullDownPx = 0f
+            },
+            onVerticalDrag = { change, dragAmount ->
+                if (dragAmount > 0f) {
+                    val shouldClose = policy.onPullDelta(dx = 0f, dy = dragAmount, allowDismiss = true)
+                    rawPullDownPx = policy.accumulatedPullPx.coerceAtMost(maxVisualPullPx * 2f)
+                    if (shouldClose) {
+                        change.consume()
+                        policy.reset()
+                        rawPullDownPx = 0f
+                        onClose()
+                    }
+                } else {
+                    policy.onPullDelta(dx = 0f, dy = dragAmount, allowDismiss = true)
+                    rawPullDownPx = policy.accumulatedPullPx
+                }
+            }
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = (animatedPullPx * 0.42f).coerceIn(0f, maxVisualPullPx)
+            }
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -167,7 +271,8 @@ fun LyricsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .then(nonScrollableDismissModifier),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -191,11 +296,23 @@ fun LyricsScreen(
                 }
             }
         } else {
+            val isScrollableLyrics = state.lyricsState is LyricsState.Synced || state.lyricsState is LyricsState.Plain
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
                 // Edge-to-edge full-screen lyrics canvas with top/bottom soft dissolve masks
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .then(
+                            if (isScrollableLyrics) {
+                                Modifier.nestedScroll(lyricsNestedScroll)
+                            } else {
+                                nonScrollableDismissModifier
+                            }
+                        )
+                ) {
                     LyricsContentArea(
                         state = state,
                         topFadeColor = topBackdrop,
@@ -204,7 +321,7 @@ fun LyricsScreen(
                         onRetry = viewModel::retry
                     )
 
-                    // Top soft fade so scrolled lines melt cleanly into status bar area
+                    // Top soft fade + direct downward swipe zone / grab handle back to Song Controller
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -215,7 +332,26 @@ fun LyricsScreen(
                                     colors = listOf(topBackdrop, topBackdrop.copy(alpha = 0f))
                                 )
                             )
-                    )
+                            .then(nonScrollableDismissModifier)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = 8.dp)
+                                .clickable(onClick = onClose)
+                                .padding(horizontal = 24.dp, vertical = 8.dp)
+                                .semantics { contentDescription = "Swipe down to return to player" }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(LyricsInk.copy(alpha = 0.34f))
+                            )
+                        }
+                    }
 
                     // Bottom soft fade above compact dock
                     Box(
@@ -602,7 +738,7 @@ private fun MinimalVerticalScrollIndicator(
                 modifier = Modifier
                     .offset { IntOffset(0, offsetY) }
                     .width(3.dp)
-                    .height(with(androidx.compose.ui.platform.LocalDensity.current) { thumbH.toDp() })
+                    .height(with(LocalDensity.current) { thumbH.toDp() })
                     .clip(RoundedCornerShape(999.dp))
                     .background(LyricsInk.copy(alpha = 0.24f))
             )

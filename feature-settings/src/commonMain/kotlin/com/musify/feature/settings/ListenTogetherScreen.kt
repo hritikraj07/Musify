@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pause
@@ -52,6 +53,7 @@ import com.musify.designsystem.components.MusifySecondaryButton
 import com.musify.designsystem.theme.MusifyRadii
 import com.musify.designsystem.theme.MusifySpacing
 import com.musify.designsystem.theme.MusifyThemeTokens
+import com.musify.designsystem.theme.MusifyWaveLoader
 import com.musify.domain.model.ListenTogetherConnectionStatus
 
 @Composable
@@ -80,26 +82,48 @@ fun ListenTogetherScreen(
                     .padding(horizontal = MusifySpacing.xs, vertical = MusifySpacing.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = {
+                        if (state.isEditingServer && state.configuredServerUrl.isNotBlank()) {
+                            viewModel.cancelServerConfig()
+                        } else {
+                            onBack()
+                        }
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = room?.let { "Room ${it.roomCode}" } ?: "Listen Together",
+                        text = when {
+                            state.requiresServerSetup -> "Listen Together Setup"
+                            room != null -> "Room ${room.roomCode}"
+                            else -> "Listen Together"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.textPrimary
                     )
                     Text(
-                        text = when (clientState.connectionStatus) {
-                            ListenTogetherConnectionStatus.CONNECTED -> "Connected · ${clientState.lastLatencyMs} ms RTT"
-                            ListenTogetherConnectionStatus.CONNECTING -> "Connecting..."
-                            ListenTogetherConnectionStatus.RECONNECTING -> "Reconnecting..."
-                            ListenTogetherConnectionStatus.NOT_CONFIGURED -> "Sync server URL required"
-                            ListenTogetherConnectionStatus.ERROR -> "Connection error"
-                            ListenTogetherConnectionStatus.DISCONNECTED -> "Disconnected"
+                        text = when {
+                            state.isConnectingServer || clientState.connectionStatus == ListenTogetherConnectionStatus.CONNECTING ->
+                                "Connecting..."
+                            clientState.connectionStatus == ListenTogetherConnectionStatus.CONNECTED ->
+                                "Connected · ${clientState.lastLatencyMs} ms RTT"
+                            clientState.connectionStatus == ListenTogetherConnectionStatus.RECONNECTING ->
+                                "Reconnecting..."
+                            clientState.connectionStatus == ListenTogetherConnectionStatus.NOT_CONFIGURED || state.configuredServerUrl.isBlank() ->
+                                "Server URL required"
+                            clientState.connectionStatus == ListenTogetherConnectionStatus.ERROR ->
+                                "Connection error"
+                            else -> "Disconnected"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
+                        color = when (clientState.connectionStatus) {
+                            ListenTogetherConnectionStatus.CONNECTED -> colors.success
+                            ListenTogetherConnectionStatus.ERROR -> colors.error
+                            else -> colors.textSecondary
+                        }
                     )
                 }
                 if (room != null) {
@@ -156,12 +180,56 @@ fun ListenTogetherScreen(
                 )
             }
 
-            if (room == null) {
-                LazyColumn(
-                    contentPadding = PaddingValues(MusifySpacing.md),
-                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.md)
-                ) {
-                    if (clientState.pendingApprovalMessage != null) {
+            when {
+                state.requiresServerSetup -> {
+                    ServerSetupContent(
+                        serverUrlInput = state.serverUrlInput,
+                        hasSavedServer = state.configuredServerUrl.isNotBlank(),
+                        isConnecting = state.isConnectingServer ||
+                            clientState.connectionStatus == ListenTogetherConnectionStatus.CONNECTING,
+                        onServerUrlChange = viewModel::updateServerUrl,
+                        onConnect = viewModel::connectToServer,
+                        onCancel = { viewModel.cancelServerConfig(onExitIfUnconfigured = onBack) },
+                        onRemoveSaved = viewModel::removeSavedServer
+                    )
+                }
+                room == null -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(MusifySpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MusifySpacing.md)
+                    ) {
+                        if (clientState.pendingApprovalMessage != null) {
+                            item {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(MusifyRadii.container),
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, colors.border)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(MusifySpacing.md),
+                                        verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                                    ) {
+                                        Text(
+                                            text = "Pending host approval",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = clientState.pendingApprovalMessage!!,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary
+                                        )
+                                        MusifySecondaryButton(
+                                            label = "Cancel request",
+                                            onClick = viewModel::leaveRoom,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -173,225 +241,55 @@ fun ListenTogetherScreen(
                                     modifier = Modifier.padding(MusifySpacing.md),
                                     verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
                                 ) {
-                                    Text(
-                                        text = "Pending host approval",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary
-                                    )
-                                    Text(
-                                        text = clientState.pendingApprovalMessage!!,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textSecondary
-                                    )
-                                    MusifySecondaryButton(
-                                        label = "Cancel request",
-                                        onClick = viewModel::leaveRoom,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Outlined.Dns, contentDescription = null, tint = colors.primaryAccent)
+                                        Spacer(modifier = Modifier.width(MusifySpacing.xs))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Sync server", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                                            Text(
+                                                text = state.configuredServerUrl,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(onClick = viewModel::openServerConfig) {
+                                            Text("Change", color = colors.primaryAccent)
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
+                                    ) {
+                                        if (clientState.connectionStatus == ListenTogetherConnectionStatus.CONNECTED) {
+                                            MusifySecondaryButton(
+                                                label = "Disconnect",
+                                                onClick = viewModel::disconnectFromServer,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            MusifyPrimaryButton(
+                                                label = if (clientState.connectionStatus == ListenTogetherConnectionStatus.ERROR) "Retry" else "Connect",
+                                                onClick = viewModel::connectToServer,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = state.displayNameInput,
+                                        onValueChange = viewModel::updateDisplayName,
+                                        label = { Text("Your display name") },
+                                        singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
                         }
-                    }
 
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(MusifyRadii.container),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(MusifySpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
-                            ) {
-                                Text(
-                                    text = "Sync server",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.primaryAccent
-                                )
-                                Text(
-                                    text = "Connects to your Musify backend WebSocket endpoint (/ws/listen-together). No fake local rooms are simulated.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                                OutlinedTextField(
-                                    value = state.serverUrlInput,
-                                    onValueChange = viewModel::updateServerUrl,
-                                    label = { Text("Server URL (https://... or ws://...)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = state.displayNameInput,
-                                    onValueChange = viewModel::updateDisplayName,
-                                    label = { Text("Your display name") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(MusifyRadii.container),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(MusifySpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
-                            ) {
-                                Text("Create a room", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Private (require host approval)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                    Switch(
-                                        checked = state.isPrivateRoom,
-                                        onCheckedChange = viewModel::setPrivateRoom,
-                                        modifier = Modifier.semantics { contentDescription = "Require host approval for private room" }
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Allow participants to control", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                    Switch(
-                                        checked = state.allowParticipantControl,
-                                        onCheckedChange = viewModel::setAllowParticipantControl,
-                                        modifier = Modifier.semantics { contentDescription = "Allow participants to control playback" }
-                                    )
-                                }
-                                MusifyPrimaryButton(
-                                    label = "Create room",
-                                    onClick = viewModel::createRoom,
-                                    icon = Icons.Outlined.Group,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(MusifyRadii.container),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(MusifySpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
-                            ) {
-                                Text("Join a room", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                OutlinedTextField(
-                                    value = state.roomCodeInput,
-                                    onValueChange = viewModel::updateRoomCode,
-                                    label = { Text("6-character room code") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                MusifySecondaryButton(
-                                    label = "Join room",
-                                    onClick = viewModel::joinRoom,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(MusifySpacing.md),
-                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.md)
-                ) {
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(MusifyRadii.container),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(MusifySpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Room code: ${room.roomCode}",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.textPrimary
-                                        )
-                                        Text(
-                                            text = if (room.isPrivate) "Private · Host approval required" else "Open room",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textSecondary
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            val invite = "Join my Musify Listen Together room: ${room.roomCode}\n${clientState.inviteUri.orEmpty()}"
-                                            onShareInvite(invite)
-                                        },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.Share, contentDescription = "Share room invite", tint = colors.primaryAccent)
-                                    }
-                                }
-
-                                room.currentTrack?.let { tr ->
-                                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = colors.primaryAccent)
-                                        Spacer(modifier = Modifier.width(MusifySpacing.xs))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = tr.title,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${tr.artistName} · ${if (room.isPlaying) "Playing" else "Paused"}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textSecondary
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (clientState.canControlPlayback) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
-                                    ) {
-                                        MusifyPrimaryButton(
-                                            label = if (room.isPlaying) "Pause" else "Play",
-                                            icon = if (room.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                            onClick = viewModel::broadcastPlayPause,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        MusifySecondaryButton(
-                                            label = "Sync my track",
-                                            onClick = viewModel::broadcastCurrentTrack,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (clientState.isHost) {
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -399,17 +297,21 @@ fun ListenTogetherScreen(
                                 color = colors.surface,
                                 border = BorderStroke(1.dp, colors.border)
                             ) {
-                                Column(modifier = Modifier.padding(MusifySpacing.md)) {
+                                Column(
+                                    modifier = Modifier.padding(MusifySpacing.md),
+                                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                                ) {
+                                    Text("Create a room", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text("Private room", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                        Text("Private (require host approval)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                                         Switch(
-                                            checked = room.isPrivate,
-                                            onCheckedChange = viewModel::toggleRoomPrivacy,
-                                            modifier = Modifier.semantics { contentDescription = "Toggle private room" }
+                                            checked = state.isPrivateRoom,
+                                            onCheckedChange = viewModel::setPrivateRoom,
+                                            modifier = Modifier.semantics { contentDescription = "Require host approval for private room" }
                                         )
                                     }
                                     Row(
@@ -417,23 +319,201 @@ fun ListenTogetherScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text("Allow everyone to control", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                        Text("Allow participants to control", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                                         Switch(
-                                            checked = room.allowParticipantControl,
-                                            onCheckedChange = viewModel::toggleParticipantControl,
-                                            modifier = Modifier.semantics { contentDescription = "Toggle participant playback control" }
+                                            checked = state.allowParticipantControl,
+                                            onCheckedChange = viewModel::setAllowParticipantControl,
+                                            modifier = Modifier.semantics { contentDescription = "Allow participants to control playback" }
                                         )
                                     }
+                                    MusifyPrimaryButton(
+                                        label = "Create room",
+                                        onClick = viewModel::createRoom,
+                                        icon = Icons.Outlined.Group,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(MusifyRadii.container),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(MusifySpacing.md),
+                                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                                ) {
+                                    Text("Join a room", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                    OutlinedTextField(
+                                        value = state.roomCodeInput,
+                                        onValueChange = viewModel::updateRoomCode,
+                                        label = { Text("6-character room code") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    MusifySecondaryButton(
+                                        label = "Join room",
+                                        onClick = viewModel::joinRoom,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
                         }
                     }
-
-                    if (clientState.isHost && room.pendingJoins.isNotEmpty()) {
+                }
+                else -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(MusifySpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MusifySpacing.md)
+                    ) {
                         item {
-                            Text("Pending requests", style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(MusifyRadii.container),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(MusifySpacing.md),
+                                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Room code: ${room.roomCode}",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.textPrimary
+                                            )
+                                            Text(
+                                                text = (if (room.isPrivate) "Private · Host approval required" else "Open room") +
+                                                    if (clientState.isHost) " · You are host" else " · Participant",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val invite = "Join my Musify Listen Together room: ${room.roomCode}\n${clientState.inviteUri.orEmpty()}"
+                                                onShareInvite(invite)
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Share, contentDescription = "Share room invite", tint = colors.primaryAccent)
+                                        }
+                                    }
+
+                                    room.currentTrack?.let { tr ->
+                                        HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = colors.primaryAccent)
+                                            Spacer(modifier = Modifier.width(MusifySpacing.xs))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tr.title,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${tr.artistName} · ${if (room.isPlaying) "Playing" else "Paused"}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (clientState.canControlPlayback) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
+                                        ) {
+                                            MusifyPrimaryButton(
+                                                label = if (room.isPlaying) "Pause" else "Play",
+                                                icon = if (room.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                                onClick = viewModel::broadcastPlayPause,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            MusifySecondaryButton(
+                                                label = "Sync song",
+                                                onClick = viewModel::broadcastCurrentTrack,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+
+                                    if (clientState.isHost) {
+                                        HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("Private room", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                            Switch(
+                                                checked = room.isPrivate,
+                                                onCheckedChange = viewModel::toggleRoomPrivacy,
+                                                modifier = Modifier.semantics { contentDescription = "Toggle private room" }
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("Participants can control", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                            Switch(
+                                                checked = room.allowParticipantControl,
+                                                onCheckedChange = viewModel::toggleParticipantControl,
+                                                modifier = Modifier.semantics { contentDescription = "Toggle participant playback control" }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        items(items = room.pendingJoins, key = { it.requestId }) { req ->
+
+                        if (clientState.isHost && room.pendingJoins.isNotEmpty()) {
+                            item {
+                                Text("Pending requests", style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
+                            }
+                            items(items = room.pendingJoins, key = { it.requestId }) { req ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(MusifyRadii.control),
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, colors.border)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(MusifySpacing.sm),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(req.displayName, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { viewModel.approveJoin(req.requestId) }, modifier = Modifier.size(44.dp)) {
+                                            Icon(Icons.Outlined.Check, contentDescription = "Approve", tint = colors.success)
+                                        }
+                                        IconButton(onClick = { viewModel.rejectJoin(req.requestId) }, modifier = Modifier.size(44.dp)) {
+                                            Icon(Icons.Outlined.Close, contentDescription = "Reject", tint = colors.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Text(
+                                text = "Participants (${room.participants.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primaryAccent
+                            )
+                        }
+                        items(items = room.participants, key = { it.userId }) { p ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(MusifyRadii.control),
@@ -444,71 +524,136 @@ fun ListenTogetherScreen(
                                     modifier = Modifier.padding(MusifySpacing.sm),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(req.displayName, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = { viewModel.approveJoin(req.requestId) }, modifier = Modifier.size(44.dp)) {
-                                        Icon(Icons.Outlined.Check, contentDescription = "Approve", tint = colors.success)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = p.displayName + if (p.isHost) " (Host)" else "",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = when {
+                                                !p.isConnected -> "Reconnecting..."
+                                                p.isBuffering -> "Buffering..."
+                                                else -> "Synced"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
                                     }
-                                    IconButton(onClick = { viewModel.rejectJoin(req.requestId) }, modifier = Modifier.size(44.dp)) {
-                                        Icon(Icons.Outlined.Close, contentDescription = "Reject", tint = colors.error)
+                                    if (clientState.isHost && !p.isHost) {
+                                        TextButton(onClick = { viewModel.transferHost(p.userId) }) {
+                                            Text("Make host")
+                                        }
+                                        TextButton(onClick = { viewModel.kickUser(p.userId) }) {
+                                            Text("Remove", color = colors.error)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    item {
+                        item {
+                            Spacer(modifier = Modifier.height(MusifySpacing.xs))
+                            MusifySecondaryButton(
+                                label = "Leave room",
+                                onClick = viewModel::leaveRoom,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerSetupContent(
+    serverUrlInput: String,
+    hasSavedServer: Boolean,
+    isConnecting: Boolean,
+    onServerUrlChange: (String) -> Unit,
+    onConnect: () -> Unit,
+    onCancel: () -> Unit,
+    onRemoveSaved: () -> Unit
+) {
+    val colors = MusifyThemeTokens.colors
+    LazyColumn(
+        contentPadding = PaddingValues(MusifySpacing.md),
+        verticalArrangement = Arrangement.spacedBy(MusifySpacing.md)
+    ) {
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(MusifyRadii.container),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(MusifySpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Dns, contentDescription = null, tint = colors.primaryAccent)
+                        Spacer(modifier = Modifier.width(MusifySpacing.xs))
                         Text(
-                            text = "Participants (${room.participants.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primaryAccent
+                            text = "Connect to a sync server",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
                         )
                     }
-                    items(items = room.participants, key = { it.userId }) { p ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(MusifyRadii.control),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border)
+                    Text(
+                        text = "Enter the address of a compatible Musify Listen Together server (WebSocket endpoint /ws/listen-together). Musify saves the URL after confirming the connection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = onServerUrlChange,
+                        label = { Text("Server URL") },
+                        placeholder = { Text("https://your-listen-together-server.com") },
+                        supportingText = { Text("Supports https://, http://, wss://, or ws://") },
+                        singleLine = true,
+                        enabled = !isConnecting,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isConnecting) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(MusifySpacing.sm),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = p.displayName + if (p.isHost) " (Host)" else "",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.textPrimary
-                                    )
-                                    Text(
-                                        text = when {
-                                            !p.isConnected -> "Reconnecting..."
-                                            p.isBuffering -> "Buffering..."
-                                            else -> "Synced"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary
-                                    )
-                                }
-                                if (clientState.isHost && !p.isHost) {
-                                    TextButton(onClick = { viewModel.transferHost(p.userId) }) {
-                                        Text("Make host")
-                                    }
-                                    TextButton(onClick = { viewModel.kickUser(p.userId) }) {
-                                        Text("Remove", color = colors.error)
-                                    }
-                                }
-                            }
+                            MusifyWaveLoader(size = 18.dp, color = colors.primaryAccent)
+                            Text(
+                                text = "Verifying connection with server...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
                         }
                     }
-
-                    item {
-                        Spacer(modifier = Modifier.height(MusifySpacing.xs))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
+                    ) {
                         MusifySecondaryButton(
-                            label = "Leave room",
-                            onClick = viewModel::leaveRoom,
-                            modifier = Modifier.fillMaxWidth()
+                            label = "Cancel",
+                            onClick = onCancel,
+                            modifier = Modifier.weight(1f)
                         )
+                        MusifyPrimaryButton(
+                            label = if (isConnecting) "Connecting..." else "Connect",
+                            onClick = { if (!isConnecting) onConnect() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (hasSavedServer) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = onRemoveSaved, enabled = !isConnecting) {
+                                Text("Remove saved server", color = colors.error)
+                            }
+                        }
                     }
                 }
             }

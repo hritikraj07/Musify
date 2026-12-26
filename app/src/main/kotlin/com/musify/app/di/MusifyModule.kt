@@ -381,7 +381,7 @@ val musifyAppModule = module {
     single { LyricsViewModel(get(), get(), get(), get(), get()) }
     single { SettingsViewModel(get(), get(), get()) }
     single { SpotifyImportViewModel(get()) }
-    single { ListenTogetherViewModel(get(), get(), get()) }
+    single { ListenTogetherViewModel(get(), get(), get(), get()) }
     single {
         StatsAndWrappedViewModel(
             telemetryRepository = get(),

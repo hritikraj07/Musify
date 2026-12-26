@@ -89,6 +89,10 @@ import com.musify.feature.settings.StatsAndWrappedScreen
 import com.musify.feature.settings.StatsAndWrappedViewModel
 import com.musify.platform.android.mediastore.MediaStoreLocalMusicProvider
 import android.net.Uri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koin.android.ext.android.inject
 
@@ -277,6 +281,17 @@ private fun MusifyAndroidRoot(
     val colors = MusifyThemeTokens.colors
     val playerUi by playerViewModel.uiState.collectAsState()
     val deepLink by pendingDeepLink.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                listenTogetherViewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(RootTab.HOME) }
     var homeScrollToTopTrigger by remember { mutableIntStateOf(0) }

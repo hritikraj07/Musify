@@ -46,7 +46,8 @@ data class AppSettings(
     val musixmatchApiKey: String = "",
     val youlyPlusBaseUrl: String = "",
     val discogsToken: String = "",
-    val youtubeApiKey: String = ""
+    val youtubeApiKey: String = "",
+    val listenTogetherServerUrl: String = ""
 )
 
 @Serializable

@@ -42,6 +42,10 @@ class SettingsRepositoryImpl(
         settingsStore.updateSettings { it.copy(skipSilenceEnabled = enabled) }
     }
 
+    override suspend fun setListenTogetherServerUrl(url: String) {
+        settingsStore.updateSettings { it.copy(listenTogetherServerUrl = url.trim()) }
+    }
+
     override suspend fun updateProviderCredentials(
         jamendoClientId: String,
         audiusApiKey: String,
