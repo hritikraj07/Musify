@@ -22,6 +22,7 @@ import com.musify.domain.model.QueueItem
 import com.musify.domain.model.QueueItemOrigin
 import com.musify.domain.model.RepeatMode
 import com.musify.domain.model.Track
+import com.musify.domain.model.identityKey
 import com.musify.domain.model.isYouTubeEmbedTrack
 import com.musify.domain.model.youtubeVideoIdOrNull
 import com.musify.domain.provider.ExternalVideoPlaybackDelegate
@@ -59,6 +60,7 @@ class Media3PlaybackEngine(
     private var externalVideoPlaying: Boolean = false
     private var externalPendingVideoId: String? = null
     private var externalAutoPlayRequested: Boolean = false
+    private var engineSelectionSeq: Long = 0L
 
     override fun attachExternalVideoDelegate(delegate: ExternalVideoPlaybackDelegate?) {
         externalVideoDelegate = delegate
@@ -286,9 +288,14 @@ class Media3PlaybackEngine(
         } else {
             -1
         }
+        // Ignore stale transitional callbacks where Media3 still reports an old mediaId
+        // that is no longer present in the newly installed queueItems.
+        if (!activeMediaId.isNullOrBlank() && matchedIndexById !in queueItems.indices && queueItems.isNotEmpty()) {
+            return
+        }
         val currentIdx = when {
             matchedIndexById in queueItems.indices -> matchedIndexById
-            controller.currentMediaItemIndex in queueItems.indices -> controller.currentMediaItemIndex
+            activeMediaId.isNullOrBlank() && controller.currentMediaItemIndex in queueItems.indices -> controller.currentMediaItemIndex
             else -> -1
         }
         val activeItem = queueItems.getOrNull(currentIdx)
@@ -397,59 +404,80 @@ class Media3PlaybackEngine(
         startPositionMs: Long,
         autoPlay: Boolean
     ) {
-        val targetRequestedId = tracks.getOrNull(startIndex)?.id
-        val playable = tracks.filter {
-            val u = it.streamUrl
-            !u.isNullOrBlank() && it.isStreamable && !it.isYouTubeEmbedTrack()
-        }
-        if (playable.isEmpty()) {
-            _state.value = _state.value.copy(
-                status = PlaybackStatus.ERROR,
-                errorMessage = "No playable audio stream URL is available for this track."
-            )
-            return
-        }
-
-        val matchedPlayableIndex = targetRequestedId?.let { id ->
-            playable.indexOfFirst { it.id == id }.takeIf { it >= 0 }
-        }
-        val clampedStart = matchedPlayableIndex ?: startIndex.coerceIn(0, playable.lastIndex)
-        queueItems = playable.map { QueueItem(queueItemId = newQueueId(), track = it) }.toMutableList()
-        deactivateExternalVideo()
-        // Synchronously publish the exact clicked track & clear any prior error before awaiting controller
-        _state.value = _state.value.copy(
-            currentTrack = queueItems[clampedStart].track,
-            queue = queueItems.toList(),
-            currentIndex = clampedStart,
-            status = if (autoPlay) PlaybackStatus.BUFFERING else PlaybackStatus.PAUSED,
-            positionMs = startPositionMs.coerceAtLeast(0L),
-            durationMs = queueItems[clampedStart].track.durationMs,
-            errorMessage = null,
-            activeSessionTrackId = queueItems[clampedStart].queueItemId
-        )
-
-        withController { controller ->
-            cancelCrossfade(controller)
-            val filteredItems = queueItems.filterNot { it.track.isYouTubeEmbedTrack() }
-            if (filteredItems.isEmpty()) {
-                _state.value = _state.value.copy(
-                    status = PlaybackStatus.ERROR,
-                    errorMessage = "No direct audio stream is available for these tracks."
-                )
-                return@withController
+        val mySeq = withContext(Dispatchers.Main.immediate) { ++engineSelectionSeq }
+        withContext(Dispatchers.Main.immediate) {
+            if (mySeq != engineSelectionSeq) return@withContext
+            val requestedTrack = tracks.getOrNull(startIndex)
+            if (requestedTrack == null ||
+                requestedTrack.streamUrl.isNullOrBlank() ||
+                !requestedTrack.isStreamable ||
+                requestedTrack.isYouTubeEmbedTrack()
+            ) {
+                // Never silently fall back to playing a different track from contextTracks!
+                if (controllerDeferred.isCompleted) {
+                    val controller = controllerDeferred.await()
+                    if (mySeq == engineSelectionSeq) {
+                        cancelCrossfade(controller)
+                        controller.pause()
+                    }
+                }
+                if (mySeq == engineSelectionSeq) {
+                    _state.value = _state.value.copy(
+                        currentTrack = requestedTrack ?: _state.value.currentTrack,
+                        status = PlaybackStatus.ERROR,
+                        errorMessage = "No playable audio stream URL is available for \"${requestedTrack?.displayTitle ?: "this track"}\"."
+                    )
+                }
+                return@withContext
             }
-            val startTrackId = queueItems[clampedStart].queueItemId
-            val mappedStart = filteredItems.indexOfFirst { it.queueItemId == startTrackId }.coerceAtLeast(0)
-            queueItems = filteredItems.toMutableList()
-            val mediaItems = queueItems.map { it.toMediaItem() }
 
-            val targetTrack = queueItems[mappedStart].track
+            val requestedKey = requestedTrack.identityKey()
+            val seenKeys = HashSet<String>()
+            val playable = ArrayList<Track>(tracks.size)
+            var matchedPlayableIndex = -1
+            for (item in tracks) {
+                val u = item.streamUrl
+                if (u.isNullOrBlank() || !item.isStreamable || item.isYouTubeEmbedTrack()) continue
+                val key = item.identityKey()
+                if (!seenKeys.add(key)) continue
+                if (key == requestedKey) {
+                    matchedPlayableIndex = playable.size
+                    playable.add(requestedTrack)
+                } else {
+                    playable.add(item)
+                }
+            }
+            if (matchedPlayableIndex < 0) {
+                matchedPlayableIndex = 0
+                playable.add(0, requestedTrack)
+            }
+
+            queueItems = playable.map { QueueItem(queueItemId = newQueueId(), track = it) }.toMutableList()
+            val selectedItem = queueItems[matchedPlayableIndex]
+            deactivateExternalVideo()
+            // Publish the exact selected track immediately on the Main thread before awaiting controller.
+            _state.value = _state.value.copy(
+                currentTrack = selectedItem.track,
+                queue = queueItems.toList(),
+                currentIndex = matchedPlayableIndex,
+                status = if (autoPlay) PlaybackStatus.BUFFERING else PlaybackStatus.PAUSED,
+                positionMs = startPositionMs.coerceAtLeast(0L),
+                durationMs = selectedItem.track.durationMs,
+                errorMessage = null,
+                activeSessionTrackId = selectedItem.queueItemId
+            )
+
+            val controller = controllerDeferred.await()
+            if (mySeq != engineSelectionSeq) return@withContext
+            cancelCrossfade(controller)
+            val mediaItems = queueItems.map { it.toMediaItem() }
+            val targetTrack = selectedItem.track
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val sysVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
             val sysMax = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
             Log.i(
                 "MusifyEngine",
-                "Preparing track id=${targetTrack.id} sourceType=${targetTrack.sourceType} url=${MusifyMediaService.sanitizeUriForLog(targetTrack.streamUrl)} dur=${targetTrack.durationMs}ms sysMusicVol=$sysVol/$sysMax userVol=$desiredUserVolume"
+                "Preparing track id=${targetTrack.id} key=${targetTrack.identityKey()} sourceType=${targetTrack.sourceType} url=${MusifyMediaService.sanitizeUriForLog(targetTrack.streamUrl)} dur=${targetTrack.durationMs}ms sysMusicVol=$sysVol/$sysMax userVol=$desiredUserVolume"
             )
 
             controller.volume = desiredUserVolume
@@ -458,7 +486,7 @@ class Media3PlaybackEngine(
                 MusifyMediaService.ACTION_SET_USER_VOLUME,
                 Bundle().apply { putFloat(MusifyMediaService.ARG_VOLUME, desiredUserVolume) }
             )
-            controller.setMediaItems(mediaItems, mappedStart, startPositionMs.coerceAtLeast(0L))
+            controller.setMediaItems(mediaItems, matchedPlayableIndex, startPositionMs.coerceAtLeast(0L))
             controller.playWhenReady = autoPlay
             controller.prepare()
             syncFromController(controller)
@@ -548,6 +576,8 @@ class Media3PlaybackEngine(
 
     override suspend fun skipNext() {
         withController { controller ->
+            if (queueItems.isEmpty()) return@withController
+            engineSelectionSeq++
             cancelCrossfade(controller)
             if (controller.hasNextMediaItem()) {
                 controller.seekToNextMediaItem()
@@ -559,8 +589,10 @@ class Media3PlaybackEngine(
 
     override suspend fun skipPrevious() {
         withController { controller ->
+            if (queueItems.isEmpty()) return@withController
+            engineSelectionSeq++
             cancelCrossfade(controller)
-            if (controller.currentPosition > 3_500L) {
+            if (controller.currentPosition > PREVIOUS_RESTART_THRESHOLD_MS) {
                 controller.seekTo(0L)
             } else if (controller.hasPreviousMediaItem()) {
                 controller.seekToPreviousMediaItem()
@@ -573,8 +605,9 @@ class Media3PlaybackEngine(
 
     override suspend fun skipToQueueIndex(index: Int) {
         withController { controller ->
-            cancelCrossfade(controller)
             if (index in queueItems.indices) {
+                engineSelectionSeq++
+                cancelCrossfade(controller)
                 controller.seekToDefaultPosition(index)
                 controller.play()
                 syncFromController(controller)
@@ -613,8 +646,8 @@ class Media3PlaybackEngine(
         val playable = tracks.filter { !it.streamUrl.isNullOrBlank() && it.isStreamable }
         if (playable.isEmpty()) return
         withController { controller ->
-            val existingIds = queueItems.map { it.track.id }.toSet()
-            val unique = playable.filterNot { it.id in existingIds }
+            val existingKeys = queueItems.map { it.track.identityKey() }.toSet()
+            val unique = playable.filterNot { it.identityKey() in existingKeys }
             if (unique.isEmpty()) return@withController
             val newItems = unique.map {
                 QueueItem(queueItemId = newQueueId(), track = it, origin = QueueItemOrigin.RADIO_AUTOPLAY)
@@ -648,11 +681,20 @@ class Media3PlaybackEngine(
     override suspend fun removeFromQueue(queueItemId: String) = withController { controller ->
         val index = queueItems.indexOfFirst { it.queueItemId == queueItemId }
         if (index !in queueItems.indices) return@withController
-        val wasCurrent = index == controller.currentMediaItemIndex
         queueItems.removeAt(index)
         controller.removeMediaItem(index)
-        if (wasCurrent && queueItems.isEmpty()) {
+        if (queueItems.isEmpty()) {
             controller.stop()
+            _state.value = _state.value.copy(
+                currentTrack = null,
+                queue = emptyList(),
+                currentIndex = -1,
+                status = PlaybackStatus.IDLE,
+                positionMs = 0L,
+                durationMs = 0L,
+                activeSessionTrackId = null
+            )
+            return@withController
         }
         syncFromController(controller)
     }
@@ -775,12 +817,12 @@ class Media3PlaybackEngine(
         if (playable.isEmpty()) return 0
         return withController { controller ->
             val cur = controller.currentMediaItemIndex.coerceAtLeast(-1)
-            val existingUpcomingManualIds = queueItems
+            val existingUpcomingManualKeys = queueItems
                 .drop((cur + 1).coerceAtLeast(0))
                 .filter { it.origin == QueueItemOrigin.MANUAL }
-                .map { it.track.id }
+                .map { it.track.identityKey() }
                 .toSet()
-            val toAdd = playable.filterNot { it.id in existingUpcomingManualIds }
+            val toAdd = playable.filterNot { it.identityKey() in existingUpcomingManualKeys }
             if (toAdd.isEmpty()) return@withController 0
             val firstRadioIdx = queueItems.withIndex()
                 .firstOrNull { (idx, item) -> idx > cur && item.origin == QueueItemOrigin.RADIO_AUTOPLAY }
@@ -857,4 +899,8 @@ class Media3PlaybackEngine(
     }
 
     private fun newQueueId(): String = PlatformSecureRandom.nextHexBytes(8)
+
+    private companion object {
+        const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
+    }
 }

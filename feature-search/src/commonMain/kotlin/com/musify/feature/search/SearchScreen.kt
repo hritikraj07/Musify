@@ -644,7 +644,7 @@ fun SearchScreen(
                                     onResumeDownloadClick = { viewModel.resumeDownload(track.id) },
                                     onRetryDownloadClick = { viewModel.retryDownload(track.id) },
                                     onCancelDownloadClick = { viewModel.cancelDownload(track.id) },
-                                    onClick = { viewModel.playTrack(track, relatedSongs) },
+                                    onClick = { viewModel.playTrack(track, topMatches + relatedSongs) },
                                     onLikeClick = { viewModel.toggleLike(track) },
                                     onMoreClick = { viewModel.openTrackOptions(track) }
                                 )

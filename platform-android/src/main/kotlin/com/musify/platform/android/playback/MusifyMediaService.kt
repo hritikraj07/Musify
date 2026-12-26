@@ -365,6 +365,7 @@ class MusifyMediaService : MediaSessionService() {
             .setAudioAttributes(musicAttributes, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setMaxSeekToPreviousPositionMs(3_000L)
             .build()
 
         player.skipSilenceEnabled = skipSilenceEnabled

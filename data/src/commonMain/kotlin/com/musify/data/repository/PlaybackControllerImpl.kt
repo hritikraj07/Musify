@@ -17,6 +17,7 @@ import com.musify.domain.model.PlaybackStatus
 import com.musify.domain.model.RepeatMode
 import com.musify.domain.model.SavedPlaybackSession
 import com.musify.domain.model.Track
+import com.musify.domain.model.identityKey
 import com.musify.domain.provider.AudioSourceResolver
 import com.musify.domain.provider.ConnectivityStatusProvider
 import com.musify.domain.provider.LocalMusicProvider
@@ -82,7 +83,38 @@ class PlaybackControllerImpl(
     private val errorRetryCounts = HashMap<String, Int>()
     private val prematureCutoffRetries = HashMap<String, Int>()
     @Volatile
+    private var selectionSeq: Long = 0L
+    @Volatile
     private var verifiedUpcomingIds: Set<String> = emptySet()
+
+    private fun nextSelectionSeq(): Long = ++selectionSeq
+
+    private fun deduplicatePreservingSelection(
+        selected: Track,
+        contextTracks: List<Track>
+    ): Pair<List<Track>, Int> {
+        val selectedKey = selected.identityKey()
+        val seenKeys = HashSet<String>()
+        val result = ArrayList<Track>(contextTracks.size + 1)
+        var selectedIndex = -1
+
+        for (candidate in contextTracks) {
+            val key = candidate.identityKey()
+            if (!seenKeys.add(key)) continue
+            if (key == selectedKey) {
+                selectedIndex = result.size
+                // Always keep the exact clicked Track instance (metadata/provider/ID/streamUrl).
+                result.add(selected)
+            } else {
+                result.add(candidate)
+            }
+        }
+        if (selectedIndex < 0) {
+            selectedIndex = 0
+            result.add(0, selected)
+        }
+        return result to selectedIndex
+    }
 
     // Playlist context & Endless Playlist Radio state (separate from global Autoplay Radio)
     private var activePlaylistId: String? = null
@@ -164,10 +196,12 @@ class PlaybackControllerImpl(
         scope.launch {
             engine.state.collect { state ->
                 val current = state.currentTrack
+                val sessionKey = state.activeSessionTrackId ?: current?.identityKey()
+                val trackKey = current?.identityKey()
                 if (current != null && state.status == PlaybackStatus.PLAYING) {
-                    if (lastCountedSessionTrackId != current.id) {
+                    if (lastCountedSessionTrackId != sessionKey) {
                         finalizePreviousTrackTelemetry(wasCompleted = false)
-                        lastCountedSessionTrackId = current.id
+                        lastCountedSessionTrackId = sessionKey
                         lastTrackedTrack = current
                         lastTrackedMaxPosMs = state.positionMs
                         lastTrackedDurationMs = state.durationMs.takeIf { it > 0L } ?: current.durationMs
@@ -200,18 +234,23 @@ class PlaybackControllerImpl(
                             }
                         }
                     }
-                } else if (current != null && state.status == PlaybackStatus.ENDED && lastTrackedTrack?.id == current.id) {
+                } else if (current != null && state.status == PlaybackStatus.ENDED &&
+                    lastTrackedTrack?.identityKey() == trackKey
+                ) {
                     val safePos = maxOf(state.positionMs, lastTrackedMaxPosMs)
                     val canonicalDur = current.fullDurationMs ?: current.durationMs
+                    val retryKey = trackKey ?: current.id
                     val cutoffDecision = PlaybackDurationPolicy.evaluateCompletion(
                         currentPositionMs = safePos,
                         canonicalDurationMs = canonicalDur,
                         playerDurationMs = state.durationMs,
                         isPreviewOnly = current.isPreviewOnly,
-                        retriesUsed = prematureCutoffRetries[current.id] ?: 0
+                        retriesUsed = prematureCutoffRetries[retryKey] ?: 0
                     )
                     if (cutoffDecision is PlaybackDurationPolicy.CompletionDecision.RecoverPrematureCutoff) {
-                        prematureCutoffRetries[current.id] = cutoffDecision.retryAttempt
+                        prematureCutoffRetries[retryKey] = cutoffDecision.retryAttempt
+                        val expectedSeq = selectionSeq
+                        val expectedQueueItemId = state.activeSessionTrackId
                         MusifyLogger.w(
                             "MusifySourceResolver",
                             "Premature cutoff detected for id=${current.id} at ${cutoffDecision.resumePositionMs}ms " +
@@ -221,13 +260,14 @@ class PlaybackControllerImpl(
                             sourceResolver.markUrlRefused(current.id, current.streamUrl)
                             recoverFromStreamError(
                                 failedTrack = current,
-                                queueItemId = state.activeSessionTrackId,
+                                queueItemId = expectedQueueItemId,
                                 currentIndex = state.currentIndex,
-                                positionMs = cutoffDecision.resumePositionMs
+                                positionMs = cutoffDecision.resumePositionMs,
+                                expectedSeq = expectedSeq
                             )
                         }
                     } else {
-                        prematureCutoffRetries.remove(current.id)
+                        prematureCutoffRetries.remove(retryKey)
                         finalizePreviousTrackTelemetry(wasCompleted = true)
                         if (!current.isPreviewOnly && current.sourceType == com.musify.domain.model.TrackSourceType.STREAMING) {
                             scope.launch { libraryRepository.prependTrackToCachedPlaylist(current) }
@@ -245,16 +285,31 @@ class PlaybackControllerImpl(
                     }
                 }
                 if (current != null && state.status == PlaybackStatus.ERROR) {
-                    val attempts = errorRetryCounts[current.id] ?: 0
+                    val retryKey = trackKey ?: current.id
+                    val attempts = errorRetryCounts[retryKey] ?: 0
+                    val expectedSeq = selectionSeq
+                    val expectedQueueItemId = state.activeSessionTrackId
                     if (attempts < MAX_ERROR_RETRIES) {
-                        errorRetryCounts[current.id] = attempts + 1
+                        errorRetryCounts[retryKey] = attempts + 1
                         scope.launch {
-                            recoverFromStreamError(current, state.activeSessionTrackId, state.currentIndex, state.positionMs)
+                            recoverFromStreamError(
+                                failedTrack = current,
+                                queueItemId = expectedQueueItemId,
+                                currentIndex = state.currentIndex,
+                                positionMs = state.positionMs,
+                                expectedSeq = expectedSeq
+                            )
                         }
                     } else if (state.repeatMode != RepeatMode.ONE && state.upcomingItems.isNotEmpty()) {
-                        errorRetryCounts[current.id] = attempts + 1
+                        errorRetryCounts[retryKey] = attempts + 1
                         MusifyLogger.w("MusifySourceResolver", "Skipping unrecoverable track id=${current.id} after $attempts retries")
-                        scope.launch { engine.skipNext() }
+                        scope.launch {
+                            if (selectionSeq == expectedSeq &&
+                                playbackState.value.activeSessionTrackId == expectedQueueItemId
+                            ) {
+                                engine.skipNext()
+                            }
+                        }
                     }
                 }
                 val now = currentTimeMillis()
@@ -354,42 +409,96 @@ class PlaybackControllerImpl(
         return if (isImmediateScheme) track else null
     }
 
-    override suspend fun playTrack(track: Track, contextTracks: List<Track>) {
-        // Cancel any in-flight previous resolution/prefetch so slow network calls never overwrite the newly clicked song
+    /**
+     * Single centralized playback-selection operation shared by search results, playlists,
+     * albums, and direct track taps. Prevents stale async resolutions, duplicate queue entries,
+     * provider ID collisions, and shuffle overrides from ever hijacking the selected track.
+     */
+    private suspend fun playSelectedTrack(
+        track: Track,
+        contextTracks: List<Track>,
+        startPositionMs: Long = 0L,
+        shuffleContext: Boolean = false,
+        sourcePlaylistId: String? = null,
+        sourcePlaylistName: String? = null,
+        playlistPool: List<Track> = emptyList()
+    ) {
+        val mySeq = nextSelectionSeq()
         playRequestJob?.cancel()
         prefetchJob?.cancel()
+        radioFetchJob?.cancel()
 
-        val list = if (contextTracks.any { it.id == track.id }) contextTracks else listOf(track) + contextTracks
-        val startIndex = list.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        val clickedTrack = list[startIndex]
+        val (dedupedList, rawSelectedIndex) = deduplicatePreservingSelection(track, contextTracks)
+        val (orderedList, startIndex) = if (shuffleContext && dedupedList.size > 1) {
+            // Keep the explicitly selected track at index 0; shuffle only the remaining tracks.
+            val selectedItem = dedupedList[rawSelectedIndex]
+            val remaining = dedupedList.filterIndexed { i, _ -> i != rawSelectedIndex }.shuffled()
+            (listOf(selectedItem) + remaining) to 0
+        } else {
+            dedupedList to rawSelectedIndex
+        }
+        val clickedTrack = orderedList[startIndex]
+        val clickedKey = clickedTrack.identityKey()
 
-        errorRetryCounts.remove(clickedTrack.id)
-        prematureCutoffRetries.remove(clickedTrack.id)
-        activePlaylistId = null
-        activePlaylistName = null
+        errorRetryCounts.remove(clickedKey)
+        prematureCutoffRetries.remove(clickedKey)
+        activePlaylistId = sourcePlaylistId
+        activePlaylistName = sourcePlaylistName
         playlistRadioEnabled = false
-        playlistRadioPool = emptyList()
+        playlistRadioPool = playlistPool
         playlistRadioCyclePlayedIds.clear()
+        playlistRadioUnavailableIds.clear()
 
-        // Fast-path: start the exact clicked song immediately (offline file if downloaded, else direct stream/embed)
+        // Fast-path: start the exact clicked song immediately if it has an unexpired direct source.
         tryFastPathTrack(clickedTrack)?.let { immediate ->
-            val updatedList = list.toMutableList().apply { this[startIndex] = immediate }
-            engine.setQueueAndPlay(updatedList, startIndex = startIndex, autoPlay = true)
-            engine.setPlaylistContext(null, null, playlistRadioEnabled = false)
+            if (mySeq != selectionSeq) return
+            val updatedList = orderedList.toMutableList().apply { this[startIndex] = immediate }
+            engine.setQueueAndPlay(
+                tracks = updatedList,
+                startIndex = startIndex,
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
+                autoPlay = true
+            )
+            engine.setPlaylistContext(sourcePlaylistId, sourcePlaylistName, playlistRadioEnabled = false)
+            if (sourcePlaylistId != null) {
+                libraryRepository.savePlaylistPlaybackPosition(
+                    playlistId = sourcePlaylistId,
+                    trackId = immediate.id,
+                    positionMs = startPositionMs.coerceAtLeast(0L)
+                )
+            }
             return
         }
 
-        // Otherwise resolve ONLY the clicked track first (never waterfall over all other queue items before playback!)
+        // Slow-path: resolve ONLY the clicked track first, guarding against superseded selections.
         val job = scope.launch {
             val pref = settingsStore.settings.value.audioQualityPreference
             val resolved = sourceResolver.resolveForPlayback(clickedTrack, pref).resolvedTrack
-            val updatedList = list.toMutableList().apply { this[startIndex] = resolved }
-            errorRetryCounts.remove(resolved.id)
-            engine.setQueueAndPlay(updatedList, startIndex = startIndex, autoPlay = true)
-            engine.setPlaylistContext(null, null, playlistRadioEnabled = false)
+            if (mySeq != selectionSeq) return@launch
+            val updatedList = orderedList.toMutableList().apply { this[startIndex] = resolved }
+            errorRetryCounts.remove(resolved.identityKey())
+            prematureCutoffRetries.remove(resolved.identityKey())
+            engine.setQueueAndPlay(
+                tracks = updatedList,
+                startIndex = startIndex,
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
+                autoPlay = true
+            )
+            engine.setPlaylistContext(sourcePlaylistId, sourcePlaylistName, playlistRadioEnabled = false)
+            if (sourcePlaylistId != null) {
+                libraryRepository.savePlaylistPlaybackPosition(
+                    playlistId = sourcePlaylistId,
+                    trackId = resolved.id,
+                    positionMs = startPositionMs.coerceAtLeast(0L)
+                )
+            }
         }
         playRequestJob = job
         job.join()
+    }
+
+    override suspend fun playTrack(track: Track, contextTracks: List<Track>) {
+        playSelectedTrack(track = track, contextTracks = contextTracks)
     }
 
     override suspend fun playPlaylist(tracks: List<Track>, shuffle: Boolean, startIndex: Int) {
@@ -405,62 +514,16 @@ class PlaybackControllerImpl(
         sourcePlaylistName: String?
     ) {
         if (tracks.isEmpty()) return
-        playRequestJob?.cancel()
-        prefetchJob?.cancel()
-
-        val effectiveTracks = if (shuffle) tracks.shuffled() else tracks
-        val clampedStart = startIndex.coerceIn(0, effectiveTracks.lastIndex)
-        val clickedTrack = effectiveTracks[clampedStart]
-
-        errorRetryCounts.remove(clickedTrack.id)
-        activePlaylistId = sourcePlaylistId
-        activePlaylistName = sourcePlaylistName
-        playlistRadioEnabled = false
-        playlistRadioPool = if (sourcePlaylistId != null) tracks else emptyList()
-        playlistRadioCyclePlayedIds.clear()
-        playlistRadioUnavailableIds.clear()
-
-        tryFastPathTrack(clickedTrack)?.let { immediate ->
-            val updatedList = effectiveTracks.toMutableList().apply { this[clampedStart] = immediate }
-            engine.setQueueAndPlay(
-                tracks = updatedList,
-                startIndex = clampedStart,
-                startPositionMs = startPositionMs.coerceAtLeast(0L),
-                autoPlay = true
-            )
-            engine.setPlaylistContext(sourcePlaylistId, sourcePlaylistName, playlistRadioEnabled = false)
-            if (sourcePlaylistId != null) {
-                libraryRepository.savePlaylistPlaybackPosition(
-                    playlistId = sourcePlaylistId,
-                    trackId = immediate.id,
-                    positionMs = startPositionMs.coerceAtLeast(0L)
-                )
-            }
-            return
-        }
-
-        val job = scope.launch {
-            val pref = settingsStore.settings.value.audioQualityPreference
-            val resolved = sourceResolver.resolveForPlayback(clickedTrack, pref).resolvedTrack
-            val updatedList = effectiveTracks.toMutableList().apply { this[clampedStart] = resolved }
-            errorRetryCounts.remove(resolved.id)
-            engine.setQueueAndPlay(
-                tracks = updatedList,
-                startIndex = clampedStart,
-                startPositionMs = startPositionMs.coerceAtLeast(0L),
-                autoPlay = true
-            )
-            engine.setPlaylistContext(sourcePlaylistId, sourcePlaylistName, playlistRadioEnabled = false)
-            if (sourcePlaylistId != null) {
-                libraryRepository.savePlaylistPlaybackPosition(
-                    playlistId = sourcePlaylistId,
-                    trackId = resolved.id,
-                    positionMs = startPositionMs.coerceAtLeast(0L)
-                )
-            }
-        }
-        playRequestJob = job
-        job.join()
+        val clampedStart = startIndex.coerceIn(0, tracks.lastIndex)
+        playSelectedTrack(
+            track = tracks[clampedStart],
+            contextTracks = tracks,
+            startPositionMs = startPositionMs,
+            shuffleContext = shuffle,
+            sourcePlaylistId = sourcePlaylistId,
+            sourcePlaylistName = sourcePlaylistName,
+            playlistPool = if (sourcePlaylistId != null) tracks else emptyList()
+        )
     }
 
     override suspend fun startPlaylistRadio(
@@ -559,17 +622,30 @@ class PlaybackControllerImpl(
 
     override suspend fun skipNext() {
         val state = playbackState.value
+        if (state.queue.isEmpty()) return
+        val mySeq = nextSelectionSeq()
+        playRequestJob?.cancel()
+
+        // When shuffle or Repeat-All/Repeat-One is enabled, delegate directly to the engine so
+        // ExoPlayer's ShuffleOrder and repeat wrap determine the real next track.
+        if (state.shuffleEnabled || state.repeatMode == RepeatMode.ALL || state.repeatMode == RepeatMode.ONE) {
+            engine.skipNext()
+            return
+        }
+
         val nextIdx = state.currentIndex + 1
         val current = state.currentTrack
         if (nextIdx in state.queue.indices) {
-            ensureTrackResolvedAtIndex(nextIdx)
-            engine.skipNext()
+            ensureTrackResolvedAtIndex(nextIdx, expectedSeq = mySeq)
+            if (mySeq == selectionSeq) {
+                engine.skipNext()
+            }
         } else if (playlistRadioEnabled) {
             val appended = replenishPlaylistRadioNow()
-            if (appended) engine.skipNext()
+            if (appended && mySeq == selectionSeq) engine.skipNext()
         } else if (settingsStore.settings.value.autoplayRadioEnabled && current != null) {
             val appended = replenishRadioNow(current)
-            if (appended) {
+            if (appended && mySeq == selectionSeq) {
                 engine.skipNext()
             }
         } else {
@@ -579,16 +655,33 @@ class PlaybackControllerImpl(
 
     override suspend fun skipPrevious() {
         val state = playbackState.value
-        if (state.positionMs <= 3_500L && state.currentIndex - 1 in state.queue.indices) {
-            ensureTrackResolvedAtIndex(state.currentIndex - 1)
+        if (state.queue.isEmpty()) return
+        val mySeq = nextSelectionSeq()
+        playRequestJob?.cancel()
+
+        if (state.positionMs > PREVIOUS_RESTART_THRESHOLD_MS) {
+            engine.skipPrevious()
+            return
         }
-        engine.skipPrevious()
+        if (!state.shuffleEnabled && state.repeatMode == RepeatMode.OFF &&
+            state.currentIndex - 1 in state.queue.indices
+        ) {
+            ensureTrackResolvedAtIndex(state.currentIndex - 1, expectedSeq = mySeq)
+        }
+        if (mySeq == selectionSeq) {
+            engine.skipPrevious()
+        }
     }
 
     override suspend fun skipToQueueIndex(index: Int) {
-        if (index in playbackState.value.queue.indices) {
-            ensureTrackResolvedAtIndex(index)
-            engine.skipToQueueIndex(index)
+        val targetItem = playbackState.value.queue.getOrNull(index) ?: return
+        val mySeq = nextSelectionSeq()
+        playRequestJob?.cancel()
+        ensureTrackResolvedAtIndex(index, expectedSeq = mySeq)
+        if (mySeq != selectionSeq) return
+        val liveIndex = playbackState.value.queue.indexOfFirst { it.queueItemId == targetItem.queueItemId }
+        if (liveIndex in playbackState.value.queue.indices) {
+            engine.skipToQueueIndex(liveIndex)
         }
     }
 
@@ -646,13 +739,19 @@ class PlaybackControllerImpl(
             if (!autoPlayIfEnded && lastFail != null && currentTimeMillis() - lastFail < RADIO_COOLDOWN_MS) return
         }
 
+        val expectedSeq = selectionSeq
+        val expectedTrackItemId = state.activeSessionTrackId
         radioFetchJob = scope.launch {
             val appended = if (playlistRadioEnabled) {
                 replenishPlaylistRadioNow()
             } else {
                 replenishRadioNow(seed)
             }
-            if (autoPlayIfEnded && appended) {
+            if (autoPlayIfEnded && appended &&
+                selectionSeq == expectedSeq &&
+                playbackState.value.activeSessionTrackId == expectedTrackItemId &&
+                playbackState.value.status == PlaybackStatus.ENDED
+            ) {
                 engine.skipNext()
             }
         }
@@ -786,6 +885,7 @@ class PlaybackControllerImpl(
         const val RADIO_LOW_WATERMARK = 2
         const val RADIO_COOLDOWN_MS = 45_000L
         const val MAX_ERROR_RETRIES = 2
+        const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
     }
 
     override suspend fun setVolume(volume: Float) = engine.setVolume(volume.coerceIn(0f, 1f))
@@ -824,20 +924,21 @@ class PlaybackControllerImpl(
         engine.setPlaylistContext(activePlaylistId, activePlaylistName, playlistRadioEnabled)
     }
 
-    private suspend fun ensureTrackResolvedAtIndex(index: Int) {
+    private suspend fun ensureTrackResolvedAtIndex(index: Int, expectedSeq: Long = selectionSeq) {
         val item = playbackState.value.queue.getOrNull(index) ?: return
         val isVerifiedFull = !item.track.isPreviewOnly &&
             item.track.provider.supportsFullStream &&
             !item.track.streamUrl.isNullOrBlank() &&
-            item.track.id in verifiedUpcomingIds
+            item.track.identityKey() in verifiedUpcomingIds
         if (isVerifiedFull) return
 
         val resolved = sourceResolver.resolveForPlayback(
             item.track,
             settingsStore.settings.value.audioQualityPreference
         )
+        if (expectedSeq != selectionSeq) return
         if (resolved.availability == PlaybackAvailability.FULL_TRACK) {
-            verifiedUpcomingIds = verifiedUpcomingIds + resolved.resolvedTrack.id
+            verifiedUpcomingIds = verifiedUpcomingIds + resolved.resolvedTrack.identityKey()
         }
         val wasFull = !item.track.isPreviewOnly && item.track.provider.supportsFullStream
         val safeToReplace = when {
@@ -848,7 +949,7 @@ class PlaybackControllerImpl(
         if (safeToReplace &&
             !resolved.playbackUrl.isNullOrBlank() &&
             (resolved.resolvedTrack.streamUrl != item.track.streamUrl ||
-                resolved.resolvedTrack.id != item.track.id)
+                resolved.resolvedTrack.identityKey() != item.track.identityKey())
         ) {
             val liveIdx = playbackState.value.queue.indexOfFirst { it.queueItemId == item.queueItemId }
             if (liveIdx >= 0) {
@@ -892,7 +993,8 @@ class PlaybackControllerImpl(
         failedTrack: Track,
         queueItemId: String?,
         currentIndex: Int,
-        positionMs: Long
+        positionMs: Long,
+        expectedSeq: Long = selectionSeq
     ) {
         val pref = settingsStore.settings.value.audioQualityPreference
         val wasFullTrack = !failedTrack.isPreviewOnly && failedTrack.provider.supportsFullStream
@@ -900,11 +1002,12 @@ class PlaybackControllerImpl(
             sourceResolver.markUrlRefused(failedTrack.id, failedTrack.streamUrl)
         }
         val refreshed = sourceResolver.refreshExpiredSource(failedTrack, pref)
+        if (selectionSeq != expectedSeq) return
         val liveState = playbackState.value
         val matchedItem = queueItemId?.let { qid -> liveState.queue.firstOrNull { it.queueItemId == qid } }
-            ?: liveState.queue.firstOrNull { it.track.id == failedTrack.id }
+            ?: liveState.queue.firstOrNull { it.track.identityKey() == failedTrack.identityKey() }
             ?: liveState.queue.getOrNull(currentIndex)
-        if (liveState.currentTrack?.id != failedTrack.id || matchedItem == null) return
+        if (liveState.currentTrack?.identityKey() != failedTrack.identityKey() || matchedItem == null) return
 
         // Never downgrade a verified full-track source to a 30-second preview during reconnect/network switches
         val canResume = when {

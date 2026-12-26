@@ -142,6 +142,12 @@ data class Track(
 
 const val YOUTUBE_EMBED_SCHEME = "yt://embed/"
 
+/**
+ * Provider-scoped stable identity key preventing collisions when two providers or
+ * custom sources expose overlapping raw track IDs.
+ */
+fun Track.identityKey(): String = "${provider.name}:${providerId.ifBlank { id }}:$id"
+
 fun Track.isYouTubeEmbedTrack(): Boolean =
     streamUrl?.startsWith(YOUTUBE_EMBED_SCHEME, ignoreCase = true) == true
 
