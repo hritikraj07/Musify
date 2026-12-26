@@ -491,7 +491,10 @@ class MusicCatalogRepositoryImpl(
             for (res in providerOutcomes) {
                 when (res) {
                     is AppResult.Success -> collected += res.data
-                    is AppResult.Error -> lastError = res.error
+                    is AppResult.Error -> {
+                        com.musify.core.logging.MusifyLogger.w("SearchAggregator", "Provider error during search: ${res.error.message}")
+                        lastError = res.error
+                    }
                 }
             }
 

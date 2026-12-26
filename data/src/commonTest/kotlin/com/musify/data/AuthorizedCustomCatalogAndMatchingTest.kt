@@ -547,4 +547,35 @@ class AuthorizedCustomCatalogAndMatchingTest {
         assertTrue(resolver.detectPreviewMismatch(fullTrack, "https://cdn.example/full.m4a", 30_000L))
         assertFalse(resolver.detectPreviewMismatch(fullTrack, "https://cdn.example/full.m4a", 240_000L))
     }
+
+    @Test
+    fun customProvider_resolvesRelativeStreamAndArtworkUrlsAgainstBaseUrl() {
+        assertEquals(
+            "https://audio.example.com/media/track.m4a",
+            AuthorizedCustomCatalogProvider.resolveUrlAgainstBase(
+                "/media/track.m4a",
+                "https://audio.example.com/api/v1"
+            )
+        )
+        assertEquals(
+            "https://audio.example.com/api/v1/art/cover.jpg",
+            AuthorizedCustomCatalogProvider.resolveUrlAgainstBase(
+                "art/cover.jpg",
+                "https://audio.example.com/api/v1/"
+            )
+        )
+        assertEquals(
+            "https://cdn.other.example/file.mp3",
+            AuthorizedCustomCatalogProvider.resolveUrlAgainstBase(
+                "//cdn.other.example/file.mp3",
+                "https://audio.example.com"
+            )
+        )
+        assertNull(
+            AuthorizedCustomCatalogProvider.resolveUrlAgainstBase(
+                "yt://embed/abc123",
+                "https://audio.example.com"
+            )
+        )
+    }
 }

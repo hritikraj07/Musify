@@ -158,7 +158,7 @@ class AuthorizedCustomCatalogProvider(
             }
             val dto = MusifyJson.decodeFromString<CustomCatalogSearchResponseDto>(response.bodyAsText())
             val rawItems = dto.results.ifEmpty { dto.items }.ifEmpty { dto.data }
-            val tracks = rawItems.mapNotNull { it.toDomainTrack() }
+            val tracks = rawItems.mapNotNull { it.toDomainTrack(base) }
             AppResult.Success(tracks)
         } catch (ce: CancellationException) {
             throw ce
@@ -239,8 +239,8 @@ class AuthorizedCustomCatalogProvider(
                 )
                 return AppResult.Error(AppError.StreamUnavailable("Custom catalog returned a mismatched recording."))
             }
-            val resolvedUrl = raw.streamUrl.trim()
-            if (!isHttpUrl(resolvedUrl)) {
+            val resolvedUrl = resolveUrlAgainstBase(raw.streamUrl, base)
+            if (resolvedUrl == null) {
                 recordFailedRefresh(trackId)
                 return AppResult.Error(AppError.StreamUnavailable("Custom catalog returned an invalid stream URL."))
             }
@@ -310,11 +310,9 @@ class AuthorizedCustomCatalogProvider(
         }
     }
 
-    private fun CustomCatalogTrackDto.toDomainTrack(): Track? {
-        val directUrl = streamUrl.trim()
-        if (!isHttpUrl(directUrl)) {
-            return null
-        }
+    private fun CustomCatalogTrackDto.toDomainTrack(baseUrl: String): Track? {
+        val directUrl = resolveUrlAgainstBase(streamUrl, baseUrl) ?: return null
+        val resolvedArt = resolveUrlAgainstBase(artworkUrl, baseUrl)
         val rawTitle = title.ifBlank { name }.trim().ifBlank { return null }
         val trackId = id.trim().ifBlank { "${rawTitle}_${artist}".lowercase().replace(Regex("[^a-z0-9]+"), "_") }
         val parsed = parseTrackTitle(rawTitle)
@@ -342,7 +340,7 @@ class AuthorizedCustomCatalogProvider(
             albumName = album?.trim()?.takeIf { it.isNotEmpty() },
             durationMs = durMs,
             fullDurationMs = if (previewFlag) null else durMs.takeIf { it > 0L },
-            artwork = ArtworkUrls(small = artworkUrl, medium = artworkUrl, large = artworkUrl),
+            artwork = ArtworkUrls(small = resolvedArt, medium = resolvedArt, large = resolvedArt),
             streamUrl = directUrl,
             isStreamable = true,
             isDownloadable = permittedDownload,
@@ -373,6 +371,36 @@ class AuthorizedCustomCatalogProvider(
             val trimmed = url.trim()
             return trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("http://", ignoreCase = true)
+        }
+
+        /**
+         * Resolves relative `streamUrl` / `artworkUrl` paths against [baseUrl] so Media3 ExoPlayer
+         * and Coil always receive valid absolute `http(s)://` URLs. Rejects unsafe schemes (`yt://`,
+         * `javascript:`, `file://`, `data:`).
+         */
+        internal fun resolveUrlAgainstBase(rawUrl: String?, baseUrl: String): String? {
+            val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (isHttpUrl(trimmed)) return trimmed
+            if (trimmed.contains("://") ||
+                trimmed.startsWith("javascript:", ignoreCase = true) ||
+                trimmed.startsWith("data:", ignoreCase = true) ||
+                trimmed.startsWith("file:", ignoreCase = true) ||
+                trimmed.startsWith("content:", ignoreCase = true) ||
+                trimmed.startsWith("yt:", ignoreCase = true)
+            ) {
+                return null
+            }
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            if (!isHttpUrl(cleanBase)) return null
+            val schemeEnd = cleanBase.indexOf("://")
+            val scheme = cleanBase.substring(0, schemeEnd)
+            val afterScheme = cleanBase.substring(schemeEnd + 3)
+            val origin = "$scheme://${afterScheme.substringBefore('/')}"
+            return when {
+                trimmed.startsWith("//") -> "$scheme:$trimmed"
+                trimmed.startsWith("/") -> "$origin$trimmed"
+                else -> "$cleanBase/$trimmed"
+            }
         }
 
         internal fun isKnownPreviewUrl(url: String): Boolean {
