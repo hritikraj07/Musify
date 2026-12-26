@@ -1,3 +1,9 @@
+/*
+ * Musify Home screen — layout patterns adapted from EchoMusicApp/Echo-Music
+ * (ui/screens/HomeScreen.kt, v1.4.13, commit aacfe545e390a8354dfebd49951a813f8c6bb9ae, GPL-3.0).
+ * Added Echo-style filter chip row with leading Surprise Me shuffle button and compact 2-column
+ * quick-access shortcut grid while preserving Musify branding and HomeViewModel state.
+ */
 package com.musify.feature.home
 
 import androidx.compose.animation.animateColorAsState
@@ -54,8 +60,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -199,6 +208,17 @@ fun HomeScreen(
             )
         }
         else -> {
+            var selectedHomeChip by rememberSaveable { mutableStateOf("All") }
+            val homeChips = remember { listOf("All", "Trending", "Bollywood", "Punjabi", "Romantic", "Discover") }
+            val allPool = remember(state.feed, state.ytFeed) {
+                (state.feed.recentlyPlayed + state.ytFeed.trendingIndiaTop25 +
+                    state.ytFeed.bollywoodNewReleases + state.ytFeed.trendingPunjabiHits +
+                    state.feed.topSongsForYou + state.feed.trendingHindiTracks +
+                    state.feed.discoverNewMusic + state.feed.popularIndianMusic)
+                    .distinctBy { it.id }
+            }
+            val shortcutTracks = remember(allPool) { allPool.take(6) }
+
             MusifyPullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = { viewModel.loadHome(forceRefresh = true) },
@@ -227,6 +247,60 @@ fun HomeScreen(
                     )
                 }
 
+                // Echo-style mood/filter chips row with leading circular "Surprise me" shuffle button
+                item(key = "echo_home_chips", contentType = "chips_row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = MusifySpacing.md, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item(key = "surprise_me") {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated)
+                                    .border(1.dp, colors.border, CircleShape)
+                                    .clickable(enabled = allPool.isNotEmpty()) {
+                                        allPool.randomOrNull()?.let { viewModel.playTrack(it, allPool.shuffled()) }
+                                    }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Shuffle,
+                                    contentDescription = "Surprise me",
+                                    tint = colors.primaryAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        items(homeChips, key = { "chip_$it" }) { chip ->
+                            val selected = selectedHomeChip == chip
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.primaryAccent else colors.surfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (selected) colors.primaryAccent else colors.border,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { selectedHomeChip = if (selected && chip != "All") "All" else chip }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = chip,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.onPrimaryAccent else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (!state.isOnline) {
                     item(key = "offline_banner", contentType = "banner") {
                         MusifyOfflineBanner(
@@ -235,8 +309,68 @@ fun HomeScreen(
                     }
                 }
 
+                // Echo-style compact 2-column quick-access shortcut grid (HomeShortcutTile)
+                if (selectedHomeChip == "All" && shortcutTracks.size >= 4) {
+                    item(key = "echo_shortcuts_grid", contentType = "shortcuts_grid") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MusifySpacing.md, vertical = MusifySpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            shortcutTracks.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pair.forEach { track ->
+                                        val isActive = state.currentTrackId == track.id
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(54.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isActive) colors.surfaceElevated else colors.surface)
+                                                .border(
+                                                    1.dp,
+                                                    if (isActive) colors.primaryAccent.copy(alpha = 0.7f) else colors.border,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .combinedClickable(
+                                                    onClick = { viewModel.playTrack(track, allPool) },
+                                                    onLongClick = { viewModel.openTrackOptions(track) }
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            MusifyArtwork(
+                                                imageUrl = track.artwork.bestForThumbnail(),
+                                                contentDescription = track.displayTitle,
+                                                size = 54.dp,
+                                                cornerRadius = 10.dp,
+                                                fallbackIcon = Icons.Outlined.LibraryMusic
+                                            )
+                                            Text(
+                                                text = track.displayTitle,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isActive) colors.primaryAccent else colors.textPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(horizontal = 10.dp)
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Signed-in Recently Played shelf pinned at the very top of Home
-                if (state.isSignedIn && state.feed.recentlyPlayed.isNotEmpty()) {
+                if ((selectedHomeChip == "All") && state.isSignedIn && state.feed.recentlyPlayed.isNotEmpty()) {
                     val recent = state.feed.recentlyPlayed.take(12)
                     item(key = "recently_played_header", contentType = "arrow_header") {
                         ArrowSectionHeader(
@@ -309,7 +443,7 @@ fun HomeScreen(
                     }
 
                     val ytTop25 = state.ytFeed.trendingIndiaTop25
-                    if (ytTop25.isNotEmpty()) {
+                    if (ytTop25.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Trending")) {
                         item(key = "yt_top25_header", contentType = "editorial_header") {
                             EditorialShelfHeader(
                                 eyebrow = "LIVE OFFICIAL CHARTS · INDIA",
@@ -328,7 +462,7 @@ fun HomeScreen(
                     }
 
                     val ytBollywood = state.ytFeed.bollywoodNewReleases
-                    if (ytBollywood.isNotEmpty()) {
+                    if (ytBollywood.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Bollywood")) {
                         item(key = "yt_bollywood_header", contentType = "arrow_header") {
                             ArrowSectionHeader(
                                 title = "Bollywood New Releases",
@@ -346,7 +480,7 @@ fun HomeScreen(
                     }
 
                     val ytPunjabi = state.ytFeed.trendingPunjabiHits
-                    if (ytPunjabi.isNotEmpty()) {
+                    if (ytPunjabi.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Punjabi" || selectedHomeChip == "Trending")) {
                         item(key = "yt_punjabi_header", contentType = "arrow_header") {
                             ArrowSectionHeader(
                                 title = "Trending Punjabi Hits",
@@ -364,7 +498,7 @@ fun HomeScreen(
                     }
 
                     val ytRomantic = state.ytFeed.romanticHindiHits
-                    if (ytRomantic.isNotEmpty()) {
+                    if (ytRomantic.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Romantic" || selectedHomeChip == "Bollywood")) {
                         item(key = "yt_romantic_header", contentType = "list_shelf_header") {
                             ListShelfHeader(
                                 title = "Romantic Hindi Hits",
@@ -390,7 +524,7 @@ fun HomeScreen(
 
                     // 1. Top Songs For You (personalized vs cold-start) — Editorial Shelf
                     val topSongs = state.feed.topSongsForYou
-                    if (topSongs.isNotEmpty()) {
+                    if (topSongs.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Discover")) {
                         item(key = "top_for_you_header", contentType = "editorial_header") {
                             EditorialShelfHeader(
                                 eyebrow = if (state.feed.isPersonalizedForYou) {
@@ -413,7 +547,7 @@ fun HomeScreen(
 
                     // 2. Trending Hindi Songs — 4-song compact list shelf with circular Play + See All
                     val hindiTrending = state.feed.trendingHindiTracks
-                    if (hindiTrending.isNotEmpty()) {
+                    if (hindiTrending.isNotEmpty() && (selectedHomeChip == "All" || selectedHomeChip == "Trending" || selectedHomeChip == "Bollywood")) {
                         item(key = "trending_hindi_header", contentType = "list_shelf_header") {
                             ListShelfHeader(
                                 title = "Trending Hindi Songs",

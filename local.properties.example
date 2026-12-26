@@ -15,6 +15,13 @@ AUDIO_API_BASE_URL=
 # Email OTP Auth Backend base URL reachable from app/emulator (e.g. http://10.0.2.2:8080 for Android emulator):
 AUTH_BACKEND_BASE_URL=
 
+# Optional Spotify Developer App Client ID (Authorization Code + PKCE; NEVER put a client secret in APK):
+# Redirect URI to register in Spotify Dashboard: musify://spotify-callback
+SPOTIFY_CLIENT_ID=
+
+# Optional Listen Together WebSocket backend base URL (defaults to AUTH_BACKEND_BASE_URL if blank):
+SYNC_BACKEND_BASE_URL=
+
 # Server environment variables for running :backend-auth:run:
 # Option A (SMTP):
 #   MUSIFY_SMTP_HOST=smtp.gmail.com

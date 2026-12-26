@@ -6,6 +6,7 @@ import com.musify.data.local.LocalAccountStore
 import com.musify.data.local.LyricsCacheStore
 import com.musify.data.local.PlaybackSessionStore
 import com.musify.data.local.SettingsStore
+import com.musify.data.local.SpotifyTokenStore
 import com.musify.data.playback.AudioSourceResolverImpl
 import com.musify.data.remote.archive.InternetArchiveMusicProvider
 import com.musify.data.remote.audius.AudiusMusicProvider
@@ -13,6 +14,7 @@ import com.musify.data.remote.auth.EmailOtpAuthClient
 import com.musify.data.remote.ccmixter.CcMixterMusicProvider
 import com.musify.data.remote.createMusifyDownloadHttpClient
 import com.musify.data.remote.createMusifyHttpClient
+import com.musify.data.remote.createMusifyWebSocketHttpClient
 import com.musify.data.remote.charts.IndiaChartsProvider
 import com.musify.data.remote.custom.AuthorizedCustomCatalogProvider
 import com.musify.data.remote.discogs.DiscogsMetadataProvider
@@ -26,6 +28,10 @@ import com.musify.data.remote.lyrics.YouLyPlusProvider
 import com.musify.data.remote.metabrainz.ListenBrainzDiscoveryProvider
 import com.musify.data.remote.metabrainz.MusicBrainzMetadataProvider
 import com.musify.data.remote.radiobrowser.RadioBrowserProvider
+import com.musify.data.remote.spotify.SpotifyImportRepositoryImpl
+import com.musify.data.remote.spotify.SpotifyPkceClient
+import com.musify.data.remote.spotify.SpotifyPlaylistImporter
+import com.musify.data.remote.sync.KtorListenTogetherClient
 import com.musify.data.remote.youtube.YouTubeDataApiSearchProvider
 import com.musify.data.remote.ytmusic.YouTubeMusicCatalogProvider
 import com.musify.data.repository.AccountAndEntitlementRepositoryImpl
@@ -47,17 +53,22 @@ import com.musify.domain.provider.SearchProvider
 import com.musify.domain.repository.AccountAndEntitlementRepository
 import com.musify.domain.repository.DownloadRepository
 import com.musify.domain.repository.LibraryRepository
+import com.musify.domain.repository.ListenTogetherClient
 import com.musify.domain.repository.ListeningTelemetryRepository
 import com.musify.domain.repository.LyricsRepository
 import com.musify.domain.repository.MusicCatalogRepository
 import com.musify.domain.repository.PlaybackController
 import com.musify.domain.repository.SettingsRepository
+import com.musify.domain.repository.SpotifyImportRepository
 import com.musify.feature.home.HomeViewModel
 import com.musify.feature.library.LibraryViewModel
 import com.musify.feature.lyrics.LyricsViewModel
 import com.musify.feature.player.PlayerViewModel
 import com.musify.feature.search.SearchViewModel
+import com.musify.feature.settings.ListenTogetherViewModel
 import com.musify.feature.settings.SettingsViewModel
+import com.musify.feature.settings.SpotifyImportViewModel
+import com.musify.feature.settings.StatsAndWrappedViewModel
 import com.musify.platform.android.db.MusifyDatabase
 import com.musify.platform.android.db.RoomLibraryRepository
 import com.musify.platform.android.db.RoomListeningTelemetryRepository
@@ -65,12 +76,14 @@ import com.musify.platform.android.downloads.AndroidDownloadRepository
 import com.musify.platform.android.mediastore.MediaStoreLocalMusicProvider
 import com.musify.platform.android.network.AndroidConnectivityMonitor
 import com.musify.platform.android.playback.Media3PlaybackEngine
+import com.musify.platform.android.storage.AndroidSpotifyTokenStore
 import com.musify.platform.android.storage.DataStorePlaybackSessionStore
 import com.musify.platform.android.storage.DataStoreSettingsStore
 import com.musify.platform.android.storage.KeystoreBackedAccountStore
 import com.musify.platform.android.storage.RoomCatalogCacheStore
 import com.musify.platform.android.storage.RoomLyricsCacheStore
 import io.ktor.client.HttpClient
+import java.util.TimeZone
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
@@ -78,6 +91,7 @@ import org.koin.dsl.module
 val musifyAppModule = module {
     single<HttpClient> { createMusifyHttpClient() }
     single<HttpClient>(named("download")) { createMusifyDownloadHttpClient() }
+    single<HttpClient>(named("websocket")) { createMusifyWebSocketHttpClient() }
 
     single { MusifyDatabase.create(androidContext()) }
     single<ListeningTelemetryRepository> { RoomListeningTelemetryRepository(get()) }
@@ -319,6 +333,35 @@ val musifyAppModule = module {
         )
     }
 
+    single<SpotifyTokenStore> { AndroidSpotifyTokenStore(androidContext()) }
+    single {
+        SpotifyPkceClient(
+            httpClient = get(),
+            clientIdProvider = { BuildConfig.SPOTIFY_CLIENT_ID }
+        )
+    }
+    single {
+        SpotifyPlaylistImporter(
+            searchProviders = get(named("searchProviders")),
+            libraryRepository = get()
+        )
+    }
+    single<SpotifyImportRepository> {
+        SpotifyImportRepositoryImpl(
+            client = get(),
+            importer = get(),
+            tokenStore = get()
+        )
+    }
+    single<ListenTogetherClient> {
+        KtorListenTogetherClient(
+            httpClient = get(named("websocket")),
+            defaultBaseUrlProvider = {
+                BuildConfig.SYNC_BACKEND_BASE_URL.ifBlank { BuildConfig.AUTH_BACKEND_BASE_URL }
+            }
+        )
+    }
+
     single {
         val ytProvider = get<YouTubeDataApiSearchProvider>()
         HomeViewModel(
@@ -336,4 +379,14 @@ val musifyAppModule = module {
     single { PlayerViewModel(get(), get(), get(), get()) }
     single { LyricsViewModel(get(), get(), get(), get(), get()) }
     single { SettingsViewModel(get(), get(), get()) }
+    single { SpotifyImportViewModel(get()) }
+    single { ListenTogetherViewModel(get(), get(), get()) }
+    single {
+        StatsAndWrappedViewModel(
+            telemetryRepository = get(),
+            timezoneOffsetMinutesProvider = {
+                TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+            }
+        )
+    }
 }

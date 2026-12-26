@@ -78,11 +78,24 @@ import com.musify.feature.player.QueueScreen
 import com.musify.feature.search.SearchScreen
 import com.musify.feature.search.SearchViewModel
 import com.musify.feature.settings.AccountAuthScreen
+import com.musify.feature.settings.ListenTogetherScreen
+import com.musify.feature.settings.ListenTogetherViewModel
 import com.musify.feature.settings.ProfileScreen
 import com.musify.feature.settings.SettingsScreen
 import com.musify.feature.settings.SettingsViewModel
+import com.musify.feature.settings.SpotifyImportScreen
+import com.musify.feature.settings.SpotifyImportViewModel
+import com.musify.feature.settings.StatsAndWrappedScreen
+import com.musify.feature.settings.StatsAndWrappedViewModel
 import com.musify.platform.android.mediastore.MediaStoreLocalMusicProvider
+import android.net.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.koin.android.ext.android.inject
+
+private sealed interface MusifyDeepLink {
+    data class SpotifyCallback(val code: String?, val state: String?, val error: String?) : MusifyDeepLink
+    data class ListenTogetherInvite(val roomCode: String?) : MusifyDeepLink
+}
 
 private enum class RootTab(val label: String) {
     HOME("Home"),
@@ -99,6 +112,10 @@ class MainActivity : ComponentActivity() {
     private val playerViewModel: PlayerViewModel by inject()
     private val lyricsViewModel: LyricsViewModel by inject()
     private val settingsViewModel: SettingsViewModel by inject()
+    private val spotifyImportViewModel: SpotifyImportViewModel by inject()
+    private val listenTogetherViewModel: ListenTogetherViewModel by inject()
+    private val statsAndWrappedViewModel: StatsAndWrappedViewModel by inject()
+    private val pendingDeepLink = MutableStateFlow<MusifyDeepLink?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -111,6 +128,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         requestNotificationPermissionIfNeeded()
+        handleIncomingDeepLink(intent)
 
         setContent {
             val appSettings by settingsRepository.settings.collectAsState()
@@ -165,6 +183,11 @@ class MainActivity : ComponentActivity() {
                     playerViewModel = playerViewModel,
                     lyricsViewModel = lyricsViewModel,
                     settingsViewModel = settingsViewModel,
+                    spotifyImportViewModel = spotifyImportViewModel,
+                    listenTogetherViewModel = listenTogetherViewModel,
+                    statsAndWrappedViewModel = statsAndWrappedViewModel,
+                    pendingDeepLink = pendingDeepLink,
+                    onConsumeDeepLink = { pendingDeepLink.value = null },
                     onRequestAudioPermission = {
                         audioPermissionLauncher.launch(MediaStoreLocalMusicProvider.requiredAudioPermission())
                     },
@@ -177,6 +200,31 @@ class MainActivity : ComponentActivity() {
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingDeepLink(intent)
+    }
+
+    private fun handleIncomingDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (!data.scheme.equals("musify", ignoreCase = true)) return
+        when (data.host?.lowercase()) {
+            "spotify-callback" -> {
+                pendingDeepLink.value = MusifyDeepLink.SpotifyCallback(
+                    code = data.getQueryParameter("code"),
+                    state = data.getQueryParameter("state"),
+                    error = data.getQueryParameter("error")
+                )
+            }
+            "listen-together" -> {
+                pendingDeepLink.value = MusifyDeepLink.ListenTogetherInvite(
+                    roomCode = data.getQueryParameter("code")
                 )
             }
         }
@@ -217,12 +265,18 @@ private fun MusifyAndroidRoot(
     playerViewModel: PlayerViewModel,
     lyricsViewModel: LyricsViewModel,
     settingsViewModel: SettingsViewModel,
+    spotifyImportViewModel: SpotifyImportViewModel,
+    listenTogetherViewModel: ListenTogetherViewModel,
+    statsAndWrappedViewModel: StatsAndWrappedViewModel,
+    pendingDeepLink: MutableStateFlow<MusifyDeepLink?>,
+    onConsumeDeepLink: () -> Unit,
     onRequestAudioPermission: () -> Unit,
     onEnsureNotificationPermission: () -> Unit,
     onPickPlaylistArtwork: (String) -> Unit
 ) {
     val colors = MusifyThemeTokens.colors
     val playerUi by playerViewModel.uiState.collectAsState()
+    val deepLink by pendingDeepLink.collectAsState()
 
     var currentTab by rememberSaveable { mutableStateOf(RootTab.HOME) }
     var homeScrollToTopTrigger by remember { mutableIntStateOf(0) }
@@ -233,7 +287,28 @@ private fun MusifyAndroidRoot(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showProfile by rememberSaveable { mutableStateOf(false) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
+    var showSpotifyImport by rememberSaveable { mutableStateOf(false) }
+    var showListenTogether by rememberSaveable { mutableStateOf(false) }
+    var showStatsAndWrapped by rememberSaveable { mutableStateOf(false) }
     var askedNotifOnPlay by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(deepLink) {
+        when (val link = deepLink) {
+            is MusifyDeepLink.SpotifyCallback -> {
+                showProfile = false
+                showSpotifyImport = true
+                spotifyImportViewModel.handleAuthCallback(link.code, link.state, link.error)
+                onConsumeDeepLink()
+            }
+            is MusifyDeepLink.ListenTogetherInvite -> {
+                showProfile = false
+                showListenTogether = true
+                link.roomCode?.let { listenTogetherViewModel.applyDeepLinkRoomCode(it) }
+                onConsumeDeepLink()
+            }
+            null -> Unit
+        }
+    }
 
     // Re-check POST_NOTIFICATIONS once when playback begins (never blocks audio if denied)
     LaunchedEffect(playerUi.playback.isPlaying) {
@@ -248,7 +323,8 @@ private fun MusifyAndroidRoot(
     val libraryState by libraryViewModel.uiState.collectAsState()
 
     BackHandler(
-        enabled = showAccountSheet || showProfile || showLyrics || showQueue || showNowPlaying || showSettings ||
+        enabled = showAccountSheet || showSpotifyImport || showListenTogether || showStatsAndWrapped ||
+            showProfile || showLyrics || showQueue || showNowPlaying || showSettings ||
             (currentTab == RootTab.HOME && (homeState.selectedPlaylist != null || homeState.showTrendingHindiFull || homeState.showHistoryView)) ||
             (currentTab == RootTab.SEARCH && (searchState.relatedBaseTrack != null || searchState.selectedArtist != null || searchState.selectedPlaylist != null)) ||
             (currentTab == RootTab.LIBRARY && libraryState.activeSection != LibrarySection.OVERVIEW) ||
@@ -256,6 +332,9 @@ private fun MusifyAndroidRoot(
     ) {
         when {
             showAccountSheet -> showAccountSheet = false
+            showSpotifyImport -> showSpotifyImport = false
+            showListenTogether -> showListenTogether = false
+            showStatsAndWrapped -> showStatsAndWrapped = false
             showProfile -> showProfile = false
             showLyrics -> showLyrics = false
             showQueue -> showQueue = false
@@ -500,6 +579,63 @@ private fun MusifyAndroidRoot(
                 showProfile = false
                 currentTab = RootTab.LIBRARY
                 libraryViewModel.openSection(LibrarySection.DOWNLOADS)
+            },
+            onOpenStatsAndWrapped = { showStatsAndWrapped = true },
+            onOpenSpotifyImport = { showSpotifyImport = true },
+            onOpenListenTogether = { showListenTogether = true }
+        )
+    }
+
+    val rootCtx = LocalContext.current
+    AnimatedVisibility(
+        visible = showStatsAndWrapped,
+        enter = slideInHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(overlayDur)),
+        exit = slideOutHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(overlayDur))
+    ) {
+        StatsAndWrappedScreen(
+            viewModel = statsAndWrappedViewModel,
+            onBack = { showStatsAndWrapped = false },
+            onShareSummaryCard = { summary -> WrappedCardSharer.shareSummaryCard(rootCtx, summary) }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showSpotifyImport,
+        enter = slideInHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(overlayDur)),
+        exit = slideOutHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(overlayDur))
+    ) {
+        SpotifyImportScreen(
+            viewModel = spotifyImportViewModel,
+            onBack = { showSpotifyImport = false },
+            onOpenBrowser = { url ->
+                val uri = Uri.parse(url)
+                if (uri.scheme.equals("https", ignoreCase = true)) {
+                    runCatching { rootCtx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                }
+            },
+            onOpenLibrary = {
+                showSpotifyImport = false
+                showProfile = false
+                currentTab = RootTab.LIBRARY
+                libraryViewModel.openSection(LibrarySection.OVERVIEW)
+            }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showListenTogether,
+        enter = slideInHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeIn(tween(overlayDur)),
+        exit = slideOutHorizontally(tween(overlayDur, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(overlayDur))
+    ) {
+        ListenTogetherScreen(
+            viewModel = listenTogetherViewModel,
+            onBack = { showListenTogether = false },
+            onShareInvite = { text ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                runCatching { rootCtx.startActivity(Intent.createChooser(shareIntent, "Share Listen Together room")) }
             }
         )
     }

@@ -161,7 +161,7 @@ fun <T> MusifySlidingNavBar(
     val colors = MusifyThemeTokens.colors
     val reduceMotion = LocalReduceMotion.current
     val selectedIndex = tabs.indexOfFirst { it.value == selected }.coerceAtLeast(0)
-    val capsuleColor = if (colors.isDark) Color(0xFF4B5261) else colors.primaryAccent.copy(alpha = 0.14f)
+    val capsuleColor = if (colors.isDark) Color(0xFF3A3A3A) else colors.primaryAccent.copy(alpha = 0.14f)
 
     Box(
         modifier = modifier
@@ -294,7 +294,7 @@ fun <T> MusifyCollapsibleBottomBar(
     val haptic = LocalHapticFeedback.current
     val selectedIndex = tabs.indexOfFirst { it.value == selected }.coerceAtLeast(0)
     val activeTab = tabs.getOrNull(selectedIndex) ?: return
-    val capsuleColor = if (colors.isDark) Color(0xFF4B5261) else colors.primaryAccent.copy(alpha = 0.14f)
+    val capsuleColor = if (colors.isDark) Color(0xFF3A3A3A) else colors.primaryAccent.copy(alpha = 0.14f)
 
     val collapseProgress by animateFloatAsState(
         targetValue = if (isCollapsed) 1f else 0f,
@@ -509,7 +509,7 @@ fun rememberMusifyShimmerBrush(): Brush {
     val colors = MusifyThemeTokens.colors
     val reduceMotion = LocalReduceMotion.current
     val base = if (colors.isDark) colors.surface else colors.surface
-    val highlight = if (colors.isDark) Color(0xFF404757) else Color(0xFFFAF8F4)
+    val highlight = if (colors.isDark) Color(0xFF383838) else Color(0xFFFAF8F4)
 
     if (reduceMotion) {
         return Brush.linearGradient(colors = listOf(base, base))

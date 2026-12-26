@@ -41,6 +41,8 @@ android {
         val youtubeApiKey = readSecretOrProperty("YOUTUBE_API_KEY")
         val audioApiBaseUrl = readSecretOrProperty("AUDIO_API_BASE_URL")
         val authBackendBaseUrl = readSecretOrProperty("AUTH_BACKEND_BASE_URL")
+        val spotifyClientId = readSecretOrProperty("SPOTIFY_CLIENT_ID")
+        val syncBackendBaseUrl = readSecretOrProperty("SYNC_BACKEND_BASE_URL")
         buildConfigField("String", "JAMENDO_CLIENT_ID", "\"${jamendoClientId.replace("\"", "\\\"")}\"")
         buildConfigField("String", "AUDIUS_API_KEY", "\"${audiusApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "MUSIXMATCH_API_KEY", "\"${musixmatchApiKey.replace("\"", "\\\"")}\"")
@@ -49,6 +51,8 @@ android {
         buildConfigField("String", "YOUTUBE_API_KEY", "\"${youtubeApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "AUDIO_API_BASE_URL", "\"${audioApiBaseUrl.replace("\"", "\\\"")}\"")
         buildConfigField("String", "AUTH_BACKEND_BASE_URL", "\"${authBackendBaseUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"${spotifyClientId.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SYNC_BACKEND_BASE_URL", "\"${syncBackendBaseUrl.replace("\"", "\\\"")}\"")
     }
 
     buildTypes {

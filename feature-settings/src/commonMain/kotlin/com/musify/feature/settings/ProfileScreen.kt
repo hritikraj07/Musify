@@ -26,9 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Radio
@@ -80,6 +83,9 @@ fun ProfileScreen(
     onOpenLikedSongs: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenStatsAndWrapped: () -> Unit = {},
+    onOpenSpotifyImport: () -> Unit = {},
+    onOpenListenTogether: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -220,6 +226,34 @@ fun ProfileScreen(
                         }
                     }
 
+                    item(key = "guest_features_label") {
+                        ProfileSectionLabel("Insights & sync")
+                    }
+                    item(key = "guest_features_card") {
+                        ProfileGroupCard {
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.BarChart,
+                                title = "Listening Stats & Wrapped",
+                                subtitle = "Your real history, top tracks & shareable story",
+                                onClick = onOpenStatsAndWrapped
+                            )
+                            HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.Link,
+                                title = "Import from Spotify",
+                                subtitle = "Official OAuth PKCE playlist import",
+                                onClick = onOpenSpotifyImport
+                            )
+                            HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.Group,
+                                title = "Listen Together",
+                                subtitle = "Real-time synced rooms with friends",
+                                onClick = onOpenListenTogether
+                            )
+                        }
+                    }
+
                     item(key = "guest_legal") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -330,6 +364,34 @@ fun ProfileScreen(
                                 title = "Downloads",
                                 subtitle = "Saved tracks available offline",
                                 onClick = onOpenDownloads
+                            )
+                        }
+                    }
+
+                    item(key = "signed_in_features_label") {
+                        ProfileSectionLabel("Insights & sync")
+                    }
+                    item(key = "signed_in_features_card") {
+                        ProfileGroupCard {
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.BarChart,
+                                title = "Listening Stats & Wrapped",
+                                subtitle = "Your real history, top tracks & shareable story",
+                                onClick = onOpenStatsAndWrapped
+                            )
+                            HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.Link,
+                                title = "Import from Spotify",
+                                subtitle = "Official OAuth PKCE playlist import",
+                                onClick = onOpenSpotifyImport
+                            )
+                            HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+                            ProfileLinkRow(
+                                icon = Icons.Outlined.Group,
+                                title = "Listen Together",
+                                subtitle = "Real-time synced rooms with friends",
+                                onClick = onOpenListenTogether
                             )
                         }
                     }

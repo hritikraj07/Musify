@@ -1,3 +1,11 @@
+/*
+ * Musify — adapted Echo Music design tokens (GPL-3.0).
+ * Theme seed (#ED5564), dark (#121212) / light (#FAFAFA) canvas hierarchy, translucent/flat
+ * surface steps, and 24–28dp rounded geometry adapted from EchoMusicApp/Echo-Music
+ * (https://github.com/EchoMusicApp/Echo-Music, v1.4.13, commit aacfe545e390a8354dfebd49951a813f8c6bb9ae,
+ * copyright (c) Echo Music / Aditya Yadav (iad1tya) and contributors, GNU GPL-3.0).
+ * Modifications: ported to Compose Multiplatform tokens inside Musify's :designsystem module.
+ */
 package com.musify.designsystem.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,35 +45,38 @@ data class MusifyColorTokens(
     val isDark: Boolean
 )
 
+/** Echo Music default seed color (`Theme.kt:31`). */
+val EchoDefaultThemeSeed = Color(0xFFED5564)
+
 val DarkMusifyColors = MusifyColorTokens(
-    background = Color(0xFF262A33),       // Unified slate background matching bottom nav (#262A33)
-    surface = Color(0xFF2E333E),          // Subtle surface step for cards & active rows
-    surfaceElevated = Color(0xFF353B48),  // Search bar, floating pill nav, mini-player, sheets
-    border = Color(0xFF474E5E),           // Crisp hairline borders above #262A33
-    primaryAccent = Color(0xFFEA6867),    // Coral-rose accent tuned for AA contrast (4.57:1 on #262A33)
-    onPrimaryAccent = Color(0xFF171A21),
-    textPrimary = Color(0xFFF3F5FA),      // 13.17:1 on #262A33
-    textSecondary = Color(0xFFB4BAC9),    // 7.40:1 on #262A33
-    textMuted = Color(0xFF9098AC),        // 4.98:1 on #262A33
-    error = Color(0xFFE56B6F),
-    success = Color(0xFF52B788),
-    warning = Color(0xFFE9C46A),
+    background = Color(0xFF121212),       // Echo Music DESIGN.md dark surface canvas
+    surface = Color(0xFF1E1E1E),          // Flat grouped card surface (approximates surfaceVariant 30%)
+    surfaceElevated = Color(0xFF282828),  // Stadium-pill search bar, floating nav pill, mini-player, sheets
+    border = Color(0xFF333333),           // Subtle 1dp hairline border on flat cards
+    primaryAccent = EchoDefaultThemeSeed, // Echo Music DefaultThemeColor (#ED5564)
+    onPrimaryAccent = Color(0xFF121212),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFFB3B3B3),
+    textMuted = Color(0xFF8E8E8E),
+    error = Color(0xFFFF6B73),
+    success = Color(0xFF4ADE80),
+    warning = Color(0xFFFBBF24),
     isDark = true
 )
 
 val LightMusifyColors = MusifyColorTokens(
-    background = Color(0xFFF6F4EF),       // Warm off-white
-    surface = Color(0xFFEDEAE2),          // Subtle contrast surface
-    surfaceElevated = Color(0xFFFFFFFF),  // Crisp elevated surface
-    border = Color(0xFFDAD5CA),           // Hairline border
-    primaryAccent = Color(0xFFC24922),    // Deep Terracotta Copper (WCAG AA on light & white)
+    background = Color(0xFFFAFAFA),       // Echo Music DESIGN.md light surface tint
+    surface = Color(0xFFF0F0F0),          // Grouped card surface
+    surfaceElevated = Color(0xFFFFFFFF),  // Elevated pills, sheets, menus
+    border = Color(0xFFDCDCDC),           // Crisp hairline border
+    primaryAccent = Color(0xFFC63A48),    // WCAG AA accessible derivative of Echo #ED5564 on #FAFAFA/#FFFFFF
     onPrimaryAccent = Color(0xFFFFFFFF),
-    textPrimary = Color(0xFF181A1D),      // Deep ink text
-    textSecondary = Color(0xFF535862),    // High-contrast muted ink
-    textMuted = Color(0xFF6B707B),
-    error = Color(0xFFBA2D2D),
-    success = Color(0xFF2D6A4F),
-    warning = Color(0xFF9C6615),
+    textPrimary = Color(0xFF121212),
+    textSecondary = Color(0xFF555555),
+    textMuted = Color(0xFF737373),
+    error = Color(0xFFB3261E),
+    success = Color(0xFF1E7E45),
+    warning = Color(0xFF9A6700),
     isDark = false
 )
 
@@ -81,11 +92,12 @@ object MusifySpacing {
     val xxl: Dp = 48.dp
 }
 
+/** Rounded geometry matching Echo Music DESIGN.md (`24dp` cards/containers, `28dp` sheets). */
 object MusifyRadii {
-    val artwork: Dp = 10.dp
-    val control: Dp = 12.dp
-    val container: Dp = 14.dp
-    val sheet: Dp = 20.dp
+    val artwork: Dp = 12.dp
+    val control: Dp = 16.dp
+    val container: Dp = 24.dp
+    val sheet: Dp = 28.dp
 }
 
 private val MusifyShapes = Shapes(
@@ -99,27 +111,33 @@ private val MusifyShapes = Shapes(
 val MusifyTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.4).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.5).sp
     ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.3).sp
     ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp
+        fontSize = 20.sp,
+        lineHeight = 26.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp
     ),
@@ -186,26 +204,42 @@ fun MusifyTheme(
         darkColorScheme(
             primary = tokens.primaryAccent,
             onPrimary = tokens.onPrimaryAccent,
+            secondary = tokens.primaryAccent,
+            onSecondary = tokens.onPrimaryAccent,
             background = tokens.background,
             onBackground = tokens.textPrimary,
             surface = tokens.surface,
             onSurface = tokens.textPrimary,
             surfaceVariant = tokens.surfaceElevated,
             onSurfaceVariant = tokens.textSecondary,
+            surfaceContainerLowest = Color(0xFF0A0A0A),
+            surfaceContainerLow = Color(0xFF171717),
+            surfaceContainer = tokens.surface,
+            surfaceContainerHigh = Color(0xFF242424),
+            surfaceContainerHighest = tokens.surfaceElevated,
             outline = tokens.border,
+            outlineVariant = Color(0xFF2A2A2A),
             error = tokens.error
         )
     } else {
         lightColorScheme(
             primary = tokens.primaryAccent,
             onPrimary = tokens.onPrimaryAccent,
+            secondary = tokens.primaryAccent,
+            onSecondary = tokens.onPrimaryAccent,
             background = tokens.background,
             onBackground = tokens.textPrimary,
             surface = tokens.surface,
             onSurface = tokens.textPrimary,
             surfaceVariant = tokens.surfaceElevated,
             onSurfaceVariant = tokens.textSecondary,
+            surfaceContainerLowest = Color(0xFFFFFFFF),
+            surfaceContainerLow = Color(0xFFF6F6F6),
+            surfaceContainer = tokens.surface,
+            surfaceContainerHigh = Color(0xFFE8E8E8),
+            surfaceContainerHighest = Color(0xFFE2E2E2),
             outline = tokens.border,
+            outlineVariant = Color(0xFFE5E5E5),
             error = tokens.error
         )
     }

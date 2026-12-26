@@ -1,3 +1,9 @@
+/*
+ * Musify Search screen — layout patterns adapted from EchoMusicApp/Echo-Music
+ * (ui/screens/search/SearchScreen.kt, v1.4.13, commit aacfe545e390a8354dfebd49951a813f8c6bb9ae, GPL-3.0).
+ * Added Echo-style 24sp bold header, 56dp stadium-pill search bar, and full-width Charts banner
+ * while preserving Musify's language picker, SearchRanker, and Top Matches / Related Songs.
+ */
 package com.musify.feature.search
 
 import androidx.compose.foundation.BorderStroke
@@ -197,27 +203,27 @@ fun SearchScreen(
                 item(key = "search_header", contentType = "header") {
                     Text(
                         text = "Search",
-                        style = MaterialTheme.typography.displaySmall.copy(
+                        style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 30.sp
+                            fontSize = 24.sp
                         ),
                         color = colors.textPrimary,
                         modifier = Modifier.padding(
-                            start = MusifySpacing.md,
-                            end = MusifySpacing.md,
-                            top = MusifySpacing.md,
-                            bottom = MusifySpacing.sm
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 12.dp,
+                            bottom = 10.dp
                         )
                     )
                 }
 
-                // Reference pill-shaped search bar with globe language picker
+                // Echo-style 56dp stadium-pill search bar with globe language picker
                 item(key = "search_bar", contentType = "search_bar") {
                     Box(modifier = Modifier.padding(horizontal = MusifySpacing.md)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
+                                .height(56.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfaceElevated)
                                 .border(0.8.dp, colors.border, CircleShape)
@@ -455,19 +461,51 @@ fun SearchScreen(
                         }
                     }
 
+                    // Echo-style full-width Charts banner above the 2-column Moods & genres grid
+                    item(key = "echo_charts_banner", contentType = "charts_banner") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MusifySpacing.md, vertical = 10.dp)
+                                .height(104.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        colors = listOf(Color(0xFFE11D48), Color(0xFF7C3AED))
+                                    )
+                                )
+                                .clickable { viewModel.submitSearch("trending hindi songs") }
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            contentAlignment = Alignment.BottomStart
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Charts",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "Trending Hindi, Punjabi & global hits",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                    }
+
                     item(key = "moods_header", contentType = "moods_header") {
                         Text(
                             text = "Moods and moments",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 24.sp
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold
                             ),
                             color = colors.textPrimary,
                             modifier = Modifier.padding(
                                 start = MusifySpacing.md,
                                 end = MusifySpacing.md,
-                                top = MusifySpacing.md,
-                                bottom = MusifySpacing.sm
+                                top = MusifySpacing.sm,
+                                bottom = MusifySpacing.xs
                             )
                         )
                     }
