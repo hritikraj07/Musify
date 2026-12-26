@@ -293,7 +293,7 @@ class DataStoreSettingsStore(
  * Hardware/Android-Keystore-backed AES-256-GCM encryption helper for local account records
  * and bearer session tokens. Never stores raw passwords or plaintext tokens on disk.
  */
-private object MusifyKeystoreCipher {
+internal object MusifyKeystoreCipher {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "musify_account_master_key_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -81,3 +81,18 @@ interface LyricsCacheStore {
     suspend fun saveLyrics(record: CachedLyricsRecord)
     suspend fun clearLyricsCache()
 }
+
+@Serializable
+data class PendingSpotifyPkce(
+    val codeVerifier: String,
+    val state: String,
+    val createdAtMs: Long
+)
+
+interface SpotifyTokenStore {
+    suspend fun loadTokens(): com.musify.domain.model.SpotifyTokenBundle?
+    suspend fun saveTokens(bundle: com.musify.domain.model.SpotifyTokenBundle)
+    suspend fun clearTokens()
+    suspend fun savePendingPkce(pending: PendingSpotifyPkce?)
+    suspend fun loadPendingPkce(): PendingSpotifyPkce?
+}
