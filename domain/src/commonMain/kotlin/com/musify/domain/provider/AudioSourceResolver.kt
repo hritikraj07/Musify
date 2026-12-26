@@ -45,4 +45,16 @@ interface AudioSourceResolver {
         streamUrl: String?,
         measuredDurationMs: Long?
     ): Boolean
+
+    /**
+     * Records a refused/expired stream URL (e.g. HTTP 403/404 or truncated payload) so subsequent
+     * retries resolve a fresh authorized source instead of repeating the broken URL.
+     */
+    fun markUrlRefused(trackId: String, streamUrl: String?) {}
+
+    /**
+     * Records a transient rate-limit response (HTTP 429/503) for [providerSource] so it cools off
+     * without consuming the track's failure budget or evicting valid cached audio.
+     */
+    fun markProviderRateLimited(providerSource: com.musify.domain.model.ProviderSource) {}
 }

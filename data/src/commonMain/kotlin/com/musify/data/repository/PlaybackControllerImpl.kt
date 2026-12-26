@@ -11,6 +11,7 @@ import com.musify.domain.model.LanguageClassifier
 import com.musify.domain.model.ListeningEvent
 import com.musify.domain.model.ListeningEventType
 import com.musify.domain.model.PlaybackAvailability
+import com.musify.domain.model.PlaybackDurationPolicy
 import com.musify.domain.model.PlaybackState
 import com.musify.domain.model.PlaybackStatus
 import com.musify.domain.model.RepeatMode
@@ -79,6 +80,7 @@ class PlaybackControllerImpl(
     private var radioFetchJob: Job? = null
     private val radioFailedSeedCooldown = HashMap<String, Long>()
     private val errorRetryCounts = HashMap<String, Int>()
+    private val prematureCutoffRetries = HashMap<String, Int>()
     @Volatile
     private var verifiedUpcomingIds: Set<String> = emptySet()
 
@@ -199,19 +201,47 @@ class PlaybackControllerImpl(
                         }
                     }
                 } else if (current != null && state.status == PlaybackStatus.ENDED && lastTrackedTrack?.id == current.id) {
-                    finalizePreviousTrackTelemetry(wasCompleted = true)
-                    if (!current.isPreviewOnly && current.sourceType == com.musify.domain.model.TrackSourceType.STREAMING) {
-                        scope.launch { libraryRepository.prependTrackToCachedPlaylist(current) }
-                    }
-                    lastTrackedTrack = null
-                    activePlaylistId?.let { plId ->
-                        scope.launch { libraryRepository.savePlaylistPlaybackPosition(plId, current.id, 0L) }
-                    }
-                    if (state.repeatMode == RepeatMode.OFF &&
-                        state.upcomingItems.isEmpty() &&
-                        (playlistRadioEnabled || settingsStore.settings.value.autoplayRadioEnabled)
-                    ) {
-                        scheduleRadioReplenish(state, autoPlayIfEnded = true)
+                    val safePos = maxOf(state.positionMs, lastTrackedMaxPosMs)
+                    val canonicalDur = current.fullDurationMs ?: current.durationMs
+                    val cutoffDecision = PlaybackDurationPolicy.evaluateCompletion(
+                        currentPositionMs = safePos,
+                        canonicalDurationMs = canonicalDur,
+                        playerDurationMs = state.durationMs,
+                        isPreviewOnly = current.isPreviewOnly,
+                        retriesUsed = prematureCutoffRetries[current.id] ?: 0
+                    )
+                    if (cutoffDecision is PlaybackDurationPolicy.CompletionDecision.RecoverPrematureCutoff) {
+                        prematureCutoffRetries[current.id] = cutoffDecision.retryAttempt
+                        MusifyLogger.w(
+                            "MusifySourceResolver",
+                            "Premature cutoff detected for id=${current.id} at ${cutoffDecision.resumePositionMs}ms " +
+                                "(canonical=${canonicalDur}ms player=${state.durationMs}ms), retry=${cutoffDecision.retryAttempt}"
+                        )
+                        scope.launch {
+                            sourceResolver.markUrlRefused(current.id, current.streamUrl)
+                            recoverFromStreamError(
+                                failedTrack = current,
+                                queueItemId = state.activeSessionTrackId,
+                                currentIndex = state.currentIndex,
+                                positionMs = cutoffDecision.resumePositionMs
+                            )
+                        }
+                    } else {
+                        prematureCutoffRetries.remove(current.id)
+                        finalizePreviousTrackTelemetry(wasCompleted = true)
+                        if (!current.isPreviewOnly && current.sourceType == com.musify.domain.model.TrackSourceType.STREAMING) {
+                            scope.launch { libraryRepository.prependTrackToCachedPlaylist(current) }
+                        }
+                        lastTrackedTrack = null
+                        activePlaylistId?.let { plId ->
+                            scope.launch { libraryRepository.savePlaylistPlaybackPosition(plId, current.id, 0L) }
+                        }
+                        if (state.repeatMode == RepeatMode.OFF &&
+                            state.upcomingItems.isEmpty() &&
+                            (playlistRadioEnabled || settingsStore.settings.value.autoplayRadioEnabled)
+                        ) {
+                            scheduleRadioReplenish(state, autoPlayIfEnded = true)
+                        }
                     }
                 }
                 if (current != null && state.status == PlaybackStatus.ERROR) {
@@ -327,6 +357,7 @@ class PlaybackControllerImpl(
         val clickedTrack = list[startIndex]
 
         errorRetryCounts.remove(clickedTrack.id)
+        prematureCutoffRetries.remove(clickedTrack.id)
         activePlaylistId = null
         activePlaylistName = null
         playlistRadioEnabled = false
@@ -858,6 +889,9 @@ class PlaybackControllerImpl(
     ) {
         val pref = settingsStore.settings.value.audioQualityPreference
         val wasFullTrack = !failedTrack.isPreviewOnly && failedTrack.provider.supportsFullStream
+        if (!failedTrack.streamUrl.isNullOrBlank()) {
+            sourceResolver.markUrlRefused(failedTrack.id, failedTrack.streamUrl)
+        }
         val refreshed = sourceResolver.refreshExpiredSource(failedTrack, pref)
         val liveState = playbackState.value
         val matchedItem = queueItemId?.let { qid -> liveState.queue.firstOrNull { it.queueItemId == qid } }

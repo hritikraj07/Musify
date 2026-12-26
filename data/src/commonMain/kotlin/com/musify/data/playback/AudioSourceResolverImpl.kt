@@ -58,6 +58,48 @@ class AudioSourceResolverImpl(
     @Volatile
     private var upgradedTrackCache: Map<String, CachedResolution> = emptyMap()
 
+    @Volatile
+    private var refusedUrls: Map<String, Long> = emptyMap()
+
+    @Volatile
+    private var rateLimitedProviders: Map<ProviderSource, Long> = emptyMap()
+
+    @Volatile
+    private var correlationSeq: Long = 0L
+
+    override fun markUrlRefused(trackId: String, streamUrl: String?) {
+        val now = clockMs()
+        if (!streamUrl.isNullOrBlank()) {
+            val pruned = refusedUrls.filterValues { now - it < REFUSED_URL_TTL_MS }.toMutableMap()
+            pruned[streamUrl] = now
+            refusedUrls = pruned
+        }
+        upgradedTrackCache = upgradedTrackCache - trackId
+        MusifyLogger.w(
+            "AudioSourceResolver",
+            "res-refuse track=$trackId url=${streamUrl?.let { MusifyLogger.sanitize(it).take(80) } ?: "-"}"
+        )
+    }
+
+    override fun markProviderRateLimited(providerSource: ProviderSource) {
+        val now = clockMs()
+        val pruned = rateLimitedProviders.filterValues { now - it < RATE_LIMIT_COOLDOWN_MS }.toMutableMap()
+        pruned[providerSource] = now
+        rateLimitedProviders = pruned
+        MusifyLogger.w("AudioSourceResolver", "res-ratelimit provider=$providerSource cooldownMs=$RATE_LIMIT_COOLDOWN_MS")
+    }
+
+    private fun isUrlRefused(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val at = refusedUrls[url] ?: return false
+        return clockMs() - at < REFUSED_URL_TTL_MS
+    }
+
+    private fun isProviderCoolingDown(source: ProviderSource): Boolean {
+        val at = rateLimitedProviders[source] ?: return false
+        return clockMs() - at < RATE_LIMIT_COOLDOWN_MS
+    }
+
     override suspend fun resolveForPlayback(
         track: Track,
         qualityPreference: AudioQualityPreference
@@ -98,9 +140,12 @@ class AudioSourceResolverImpl(
             else -> track.streamUrl
         }
         val candidateUrl = rawCandidateUrl?.takeUnless { it.startsWith("yt://embed/", ignoreCase = true) }
-        val validUrl = candidateUrl?.takeIf { isValidStreamUrl(it) }
+        val refusedCandidate = isUrlRefused(candidateUrl)
+        val validUrl = candidateUrl?.takeIf { isValidStreamUrl(it) && !refusedCandidate }
         val isInitialPreview = detectPreviewMismatch(track, validUrl, track.durationMs)
         val isExpiredOrInvalid = providerReportedStreamFailure ||
+            refusedCandidate ||
+            isProviderCoolingDown(track.provider) ||
             (!candidateUrl.isNullOrBlank() && validUrl == null)
 
         // 3. If metadata-only, preview-only, expired, or missing stream, search authorized full-track sources in parallel
@@ -365,8 +410,18 @@ class AudioSourceResolverImpl(
         track: Track,
         qualityPreference: AudioQualityPreference
     ): AppResult<String>? {
+        if (isProviderCoolingDown(track.provider)) {
+            return AppResult.Error(AppError.RateLimited(track.provider.displayName))
+        }
         val provider = streamProviders.firstOrNull { it.source == track.provider } ?: return null
-        return provider.resolveStreamUrl(track, qualityPreference)
+        val res = provider.resolveStreamUrl(track, qualityPreference)
+        if (res is AppResult.Error && res.error is AppError.RateLimited) {
+            markProviderRateLimited(track.provider)
+        }
+        if (res is AppResult.Success && isUrlRefused(res.data)) {
+            return AppResult.Error(AppError.StreamUnavailable("Previously refused stream URL skipped."))
+        }
+        return res
     }
 
     private fun isValidStreamUrl(url: String): Boolean {
@@ -467,7 +522,7 @@ class AudioSourceResolverImpl(
     ): ResolvedAudioSource? = coroutineScope {
         val fullProviders = fullTrackSearchProviders.filter {
             val caps = it.capabilities()
-            caps.isConfigured && caps.supportsFullStreaming
+            caps.isConfigured && caps.supportsFullStreaming && !isProviderCoolingDown(it.source)
         }
         if (fullProviders.isEmpty()) return@coroutineScope null
 
@@ -848,9 +903,10 @@ class AudioSourceResolverImpl(
         }
         val cacheTag = if (cachedHit) " [cache]" else ""
         val urlSummary = res.playbackUrl?.let { MusifyLogger.sanitize(it).take(110) } ?: "none"
+        val corrId = "res-${++correlationSeq}"
         MusifyLogger.i(
             "MusifySourceResolver",
-            "TRACK_SOURCE_RESOLVED event=$eventTag reqId=$requestedId matchedId=${res.matchedRecordingId} " +
+            "$corrId TRACK_SOURCE_RESOLVED event=$eventTag reqId=$requestedId matchedId=${res.matchedRecordingId} " +
                 "title=\"${res.title}\" artist=\"${res.artistName}\" album=\"${res.albumName.orEmpty()}\" " +
                 "src=${res.providerSource}/${res.sourceType} avail=${res.availability} preview=${res.isPreview} " +
                 "expDur=${res.expectedDurationMs}ms actDur=${res.actualPlayableDurationMs}ms fallback=${res.fallbackAttempted}$cacheTag " +
@@ -861,6 +917,8 @@ class AudioSourceResolverImpl(
 
     private companion object {
         const val CACHE_TTL_MS = 30L * 60L * 1000L
+        const val REFUSED_URL_TTL_MS = 10L * 60L * 1000L
+        const val RATE_LIMIT_COOLDOWN_MS = 2L * 60L * 1000L
         const val MAX_CACHE_ENTRIES = 128
         const val FULL_TRACK_RESOLVE_TIMEOUT_MS = 2_500L
         const val PREVIEW_FALLBACK_TIMEOUT_MS = 2_000L
