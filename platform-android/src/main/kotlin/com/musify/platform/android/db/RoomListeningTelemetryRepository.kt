@@ -28,14 +28,30 @@ class RoomListeningTelemetryRepository(
                 payloadJson = MusifyJson.encodeToString(event)
             )
         )
-        // Retain last 90 days of listening events to keep DB compact and privacy-respecting
-        dao.pruneEventsOlderThan(event.timestampMs - NINETY_DAYS_MS)
+        // Retain 400 days of listening events so calendar-year Wrapped & trends stay complete
+        dao.pruneEventsOlderThan(event.timestampMs - RETENTION_MS)
     }
 
     override suspend fun getRecentEvents(limit: Int): List<ListeningEvent> {
         return dao.getRecentEvents(limit.coerceIn(1, 500)).mapNotNull { entity ->
             runCatching { MusifyJson.decodeFromString<ListeningEvent>(entity.payloadJson) }.getOrNull()
         }
+    }
+
+    override suspend fun getEventsInRange(fromMs: Long, toMs: Long): List<ListeningEvent> {
+        return dao.getEventsInRange(fromMs, toMs).mapNotNull { entity ->
+            runCatching { MusifyJson.decodeFromString<ListeningEvent>(entity.payloadJson) }.getOrNull()
+        }
+    }
+
+    override suspend fun getAllEvents(): List<ListeningEvent> {
+        return dao.getAllEvents().mapNotNull { entity ->
+            runCatching { MusifyJson.decodeFromString<ListeningEvent>(entity.payloadJson) }.getOrNull()
+        }
+    }
+
+    override suspend fun clearListeningHistory() {
+        dao.clearAllEvents()
     }
 
     override suspend fun getTasteProfile(): UserTasteProfile? {
@@ -85,7 +101,7 @@ class RoomListeningTelemetryRepository(
 
     private companion object {
         const val PROFILE_KEY = "primary_user_taste"
-        const val NINETY_DAYS_MS = 90L * 24L * 60L * 60L * 1000L
+        const val RETENTION_MS = 400L * 24L * 60L * 60L * 1000L
         const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
     }
 }

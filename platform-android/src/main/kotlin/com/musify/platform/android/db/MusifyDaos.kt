@@ -299,6 +299,15 @@ interface ListeningTelemetryDao {
     @Query("SELECT * FROM listening_events ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecentEvents(limit: Int): List<ListeningEventEntity>
 
+    @Query("SELECT * FROM listening_events WHERE timestampMs >= :fromMs AND timestampMs <= :toMs ORDER BY timestampMs ASC")
+    suspend fun getEventsInRange(fromMs: Long, toMs: Long): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events ORDER BY timestampMs ASC")
+    suspend fun getAllEvents(): List<ListeningEventEntity>
+
+    @Query("DELETE FROM listening_events")
+    suspend fun clearAllEvents()
+
     @Query("DELETE FROM listening_events WHERE timestampMs < :olderThanMs")
     suspend fun pruneEventsOlderThan(olderThanMs: Long)
 
