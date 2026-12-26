@@ -49,6 +49,10 @@ interface MusicCatalogRepository {
 interface ListeningTelemetryRepository {
     suspend fun recordEvent(event: ListeningEvent)
     suspend fun getRecentEvents(limit: Int = 250): List<ListeningEvent>
+    suspend fun getEventsInRange(fromMs: Long, toMs: Long): List<ListeningEvent> =
+        getRecentEvents(limit = 500).filter { it.timestampMs in fromMs..toMs }
+    suspend fun getAllEvents(): List<ListeningEvent> = getRecentEvents(limit = 500)
+    suspend fun clearListeningHistory() {}
     suspend fun getTasteProfile(): UserTasteProfile?
     suspend fun saveTasteProfile(profile: UserTasteProfile)
     suspend fun getRecentlyRecommendedKeys(sinceMs: Long): Set<String>
@@ -105,6 +109,9 @@ interface DownloadRepository {
     suspend fun resumeDownload(trackId: String): AppResult<Unit> = retryDownload(trackId)
     suspend fun cancelDownload(trackId: String)
     suspend fun retryDownload(trackId: String): AppResult<Unit>
+    suspend fun retryAllFailed(): Int = 0
+    suspend fun verifyAllDownloads(): com.musify.domain.model.DownloadIntegrityReport =
+        com.musify.domain.model.DownloadIntegrityReport()
     suspend fun deleteDownload(trackId: String)
     suspend fun getTotalDownloadedBytes(): Long
 }

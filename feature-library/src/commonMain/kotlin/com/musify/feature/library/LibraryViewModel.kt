@@ -528,4 +528,29 @@ class LibraryViewModel(
         val repo = downloadRepository ?: return
         scope.launch { repo.deleteDownload(trackId) }
     }
+
+    fun retryAllFailedDownloads() {
+        val repo = downloadRepository ?: return
+        scope.launch {
+            val count = repo.retryAllFailed()
+            _uiState.update {
+                it.copy(
+                    playlistFeedbackMessage = if (count > 0) "Retrying $count download${if (count == 1) "" else "s"}" else "No failed or paused downloads to retry"
+                )
+            }
+        }
+    }
+
+    fun verifyDownloadedFiles() {
+        val repo = downloadRepository ?: return
+        scope.launch {
+            val report = repo.verifyAllDownloads()
+            val msg = buildString {
+                append("Checked ${report.checkedCount} offline file${if (report.checkedCount == 1) "" else "s"}")
+                if (report.repairedOrFlaggedCount > 0) append(" · ${report.repairedOrFlaggedCount} flagged for re-download")
+                if (report.orphanTempFilesRemoved > 0) append(" · cleaned ${report.orphanTempFilesRemoved} temp file${if (report.orphanTempFilesRemoved == 1) "" else "s"}")
+            }
+            _uiState.update { it.copy(playlistFeedbackMessage = msg) }
+        }
+    }
 }

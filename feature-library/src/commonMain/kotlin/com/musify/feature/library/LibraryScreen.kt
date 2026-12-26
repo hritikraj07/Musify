@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.Refresh
@@ -247,6 +249,8 @@ fun LibraryScreen(
                 onResume = viewModel::resumeDownload,
                 onCancel = viewModel::cancelDownload,
                 onRetry = viewModel::retryDownload,
+                onRetryAll = viewModel::retryAllFailedDownloads,
+                onVerifyFiles = viewModel::verifyDownloadedFiles,
                 onDelete = viewModel::deleteDownload,
                 onMoreClick = viewModel::openTrackOptions,
                 modifier = modifier
@@ -879,6 +883,14 @@ private fun CollectionTrackListView(
     }
 }
 
+private enum class DownloadFilterTab(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    PAUSED("Paused"),
+    COMPLETED("Completed"),
+    FAILED("Failed")
+}
+
 @Composable
 private fun DownloadsSectionView(
     downloads: List<DownloadRecord>,
@@ -895,11 +907,30 @@ private fun DownloadsSectionView(
     onResume: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onRetryAll: () -> Unit,
+    onVerifyFiles: () -> Unit,
     onDelete: (String) -> Unit,
     onMoreClick: (Track) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MusifyThemeTokens.colors
+    var selectedTab by rememberSaveable { mutableStateOf(DownloadFilterTab.ALL) }
+    val filteredDownloads = remember(downloads, selectedTab) {
+        when (selectedTab) {
+            DownloadFilterTab.ALL -> downloads
+            DownloadFilterTab.ACTIVE -> downloads.filter {
+                it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.WAITING || it.status == DownloadStatus.RESOLVING
+            }
+            DownloadFilterTab.PAUSED -> downloads.filter { it.status == DownloadStatus.PAUSED }
+            DownloadFilterTab.COMPLETED -> downloads.filter { it.status == DownloadStatus.DOWNLOADED }
+            DownloadFilterTab.FAILED -> downloads.filter {
+                it.status == DownloadStatus.FAILED || it.status == DownloadStatus.UNAVAILABLE || it.status == DownloadStatus.CANCELLED
+            }
+        }
+    }
+    val hasRetryable = remember(downloads) {
+        downloads.any { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.PAUSED }
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize().background(colors.background),
         contentPadding = PaddingValues(
@@ -916,7 +947,7 @@ private fun DownloadsSectionView(
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Downloaded Music", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                    Text("Download Manager", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                     Text(
                         text = if (downloadedTracks.isNotEmpty()) {
                             val noun = if (downloadedTracks.size == 1) "track" else "tracks"
@@ -938,6 +969,44 @@ private fun DownloadsSectionView(
                     MusifySecondaryButton(label = "Shuffle", onClick = onShuffle, modifier = Modifier.weight(1f))
                 }
             }
+            if (downloads.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = MusifySpacing.md, vertical = MusifySpacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(MusifySpacing.xs)
+                ) {
+                    items(DownloadFilterTab.entries, key = { it.name }) { tab ->
+                        val active = selectedTab == tab
+                        Surface(
+                            modifier = Modifier.clip(CircleShape).clickable { selectedTab = tab },
+                            shape = CircleShape,
+                            color = if (active) colors.textPrimary else colors.surface,
+                            border = if (active) null else BorderStroke(0.8.dp, colors.border)
+                        ) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (active) colors.background else colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MusifySpacing.md, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(MusifySpacing.sm)
+                ) {
+                    TextButton(onClick = onVerifyFiles) {
+                        Text("Verify files", color = colors.primaryAccent)
+                    }
+                    if (hasRetryable) {
+                        TextButton(onClick = onRetryAll) {
+                            Text("Retry failed", color = colors.textPrimary)
+                        }
+                    }
+                }
+            }
             HorizontalDivider(color = colors.border, thickness = 0.5.dp)
         }
 
@@ -945,11 +1014,18 @@ private fun DownloadsSectionView(
             item(key = "dl_empty") {
                 MusifyEmptyState(
                     title = "No downloaded music yet",
-                    message = "Tracks from sources that explicitly allow offline downloads (such as Jamendo Creative Commons or Audius downloadable tracks) can be saved here for offline playback."
+                    message = "Tracks from sources that explicitly allow offline downloads (such as Free To Use, Jamendo Creative Commons, Internet Archive, or Audius downloadable tracks) can be saved here for offline playback."
+                )
+            }
+        } else if (filteredDownloads.isEmpty()) {
+            item(key = "dl_tab_empty") {
+                MusifyEmptyState(
+                    title = "No ${selectedTab.label.lowercase()} downloads",
+                    message = "Switch tabs above to view other download states."
                 )
             }
         } else {
-            items(downloads, key = { "dl_${it.track.id}" }) { record ->
+            items(filteredDownloads, key = { "dl_${it.track.id}" }) { record ->
                 DownloadRecordRow(
                     record = record,
                     isCurrentTrack = currentTrackId == record.track.id,
@@ -1070,7 +1146,7 @@ private fun DownloadRecordRow(
                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete download", tint = colors.textSecondary)
                     }
                     IconButton(onClick = onMoreClick) {
-                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Options", tint = colors.textPrimary)
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "Track options", tint = colors.textPrimary)
                     }
                 }
                 DownloadStatus.NOT_DOWNLOADED -> {}

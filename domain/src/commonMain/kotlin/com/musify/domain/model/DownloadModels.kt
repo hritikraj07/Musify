@@ -30,3 +30,11 @@ data class DownloadRecord(
     val isIndeterminate: Boolean
         get() = status == DownloadStatus.DOWNLOADING && totalBytes <= 0L
 }
+
+@Serializable
+data class DownloadIntegrityReport(
+    val checkedCount: Int = 0,
+    val healthyCount: Int = 0,
+    val repairedOrFlaggedCount: Int = 0,
+    val orphanTempFilesRemoved: Int = 0
+)

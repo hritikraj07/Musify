@@ -9,6 +9,7 @@ import com.musify.core.result.AppResult
 import com.musify.core.security.Sha256
 import com.musify.data.remote.MusifyJson
 import com.musify.domain.model.AudioQualityPreference
+import com.musify.domain.model.DownloadIntegrityReport
 import com.musify.domain.model.DownloadRecord
 import com.musify.domain.model.DownloadStatus
 import com.musify.domain.model.PlaybackAvailability
@@ -288,6 +289,67 @@ class AndroidDownloadRepository(
         }
     }
 
+    override suspend fun retryAllFailed(): Int {
+        val failed = downloadDao.getAllSnapshot().filter {
+            it.status == DownloadStatus.FAILED.name || it.status == DownloadStatus.PAUSED.name
+        }
+        var queued = 0
+        for (entity in failed) {
+            if (retryDownload(entity.trackId) is AppResult.Success) {
+                queued++
+            }
+        }
+        return queued
+    }
+
+    override suspend fun verifyAllDownloads(): DownloadIntegrityReport {
+        val all = downloadDao.getAllSnapshot()
+        var healthy = 0
+        var flagged = 0
+        for (entity in all) {
+            if (entity.status != DownloadStatus.DOWNLOADED.name) continue
+            val file = entity.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            val headerOk = file != null && file.exists() && file.length() >= MIN_AUDIO_BYTES && fileHasValidAudioHeader(file)
+            if (headerOk) {
+                healthy++
+            } else {
+                flagged++
+                runCatching { file?.delete() }
+                downloadDao.upsert(
+                    entity.copy(
+                        status = DownloadStatus.FAILED.name,
+                        progressPercent = 0,
+                        localFilePath = null,
+                        bytesDownloaded = 0L,
+                        errorMessage = "Offline file missing or corrupted — tap to re-download.",
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                runCatching { libraryRepositoryProvider?.invoke()?.removeTrackFromDownloadedPlaylist(entity.trackId) }
+            }
+        }
+        val activeIds = all.filter {
+            it.status == DownloadStatus.PAUSED.name ||
+                it.status == DownloadStatus.DOWNLOADING.name ||
+                it.status == DownloadStatus.WAITING.name
+        }.map { Sha256.hashHex(it.trackId).take(24) }.toSet()
+        var orphansRemoved = 0
+        downloadsDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".part") }
+            ?.forEach { part ->
+                val prefix = part.name.substringBefore('.')
+                if (prefix !in activeIds && runCatching { part.delete() }.getOrDefault(false)) {
+                    orphansRemoved++
+                }
+            }
+        return DownloadIntegrityReport(
+            checkedCount = healthy + flagged,
+            healthyCount = healthy,
+            repairedOrFlaggedCount = flagged,
+            orphanTempFilesRemoved = orphansRemoved
+        )
+    }
+
     override suspend fun deleteDownload(trackId: String) {
         pauseRequestedIds.remove(trackId)
         activeJobs.remove(trackId)?.cancel()
@@ -416,10 +478,16 @@ class AndroidDownloadRepository(
                     return@execute
                 }
                 if (!status.isSuccess()) {
+                    val resolver = sourceResolverProvider?.invoke()
+                    if (status.value == 401 || status.value == 403 || status.value == 404 || status.value == 410) {
+                        resolver?.markUrlRefused(trackId, finalUrl)
+                    } else if (status.value == 429 || status.value == 503) {
+                        resolver?.markProviderRateLimited(trackToSave.provider)
+                    }
                     val friendly = when (status.value) {
                         401, 403 -> "This provider denied offline download access."
                         404, 410 -> "Audio file is no longer available from the provider."
-                        429 -> "Too many requests — wait a moment and retry."
+                        429, 503 -> "Provider is busy — wait a moment and retry."
                         else -> "Server couldn't deliver this audio file (HTTP ${status.value})."
                     }
                     markFailed(trackId, trackToSave, friendly)
@@ -512,7 +580,8 @@ class AndroidDownloadRepository(
                     markFailed(trackId, trackToSave, "Downloaded file was incomplete. Tap to retry.")
                     return@execute
                 }
-                if (totalBytes > 0L && actualLen < (totalBytes * 0.96).toLong()) {
+                if (totalBytes > 0L && actualLen < totalBytes) {
+                    sourceResolverProvider?.invoke()?.markUrlRefused(trackId, finalUrl)
                     throw IOException("Incomplete download stream ($actualLen / $totalBytes bytes)")
                 }
 
@@ -737,6 +806,12 @@ class AndroidDownloadRepository(
         "WAV" -> "audio/wav"
         else -> null
     }
+
+    private fun fileHasValidAudioHeader(file: File): Boolean = runCatching {
+        val buf = ByteArray(16)
+        val read = file.inputStream().use { it.read(buf) }
+        read >= 4 && !looksLikeHtmlOrErrorPayload(buf, read) && looksLikeAudioHeader(buf, read)
+    }.getOrDefault(false)
 
     private fun looksLikeAudioHeader(buffer: ByteArray, length: Int): Boolean {
         if (length < 4) return false
