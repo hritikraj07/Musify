@@ -99,7 +99,8 @@ All API keys are optional and read from gitignored `local.properties` or environ
 | `MUSIXMATCH_API_KEY` | Enables licensed Musixmatch lyrics | Optional |
 | `YOULYPLUS_BASE_URL` | Overrides default LyricsPlus base URL | Optional |
 | `YOUTUBE_API_KEY` | YouTube Data API v3 key (metadata/charts) | Optional |
-| `AUDIO_API_BASE_URL` | Connects your own authorized full-track audio backend | Optional |
+| `AUDIO_API_BASE_URL` | Connects your own authorized full-track audio backend (`/search`, `/resolve`) | Optional |
+| `AUDIO_API_KEY` | Optional Bearer token sent to `AUDIO_API_BASE_URL` (`Authorization: Bearer ...`) | Optional |
 | `AUTH_BACKEND_BASE_URL` | Connects the optional `:backend-auth` OTP server | Optional |
 | `SPOTIFY_CLIENT_ID` | Enables official Spotify OAuth 2.0 PKCE playlist importing (no client secret) | Optional |
 | `SYNC_BACKEND_BASE_URL` | Default server URL for real-time Listen Together (`/ws/listen-together`) | Optional |
@@ -128,10 +129,6 @@ Musify is distributed under the **GNU General Public License v3.0 ([`LICENSE`](L
 - [`DEVELOPMENT_ENVIRONMENT.md`](DEVELOPMENT_ENVIRONMENT.md) — Workstation tooling audit
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution guidelines
 - [`CHANGELOG.md`](CHANGELOG.md) — Release baseline notes
-
-## License
-
-No license file has been added to this repository yet. Until a license is explicitly chosen and committed, all rights remain reserved by the author.
 
 ## Author
 

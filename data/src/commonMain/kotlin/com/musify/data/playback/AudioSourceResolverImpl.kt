@@ -8,7 +8,9 @@ import com.musify.core.text.TrackVersionTag
 import com.musify.core.text.normalizeAlbumName
 import com.musify.core.text.parseTrackTitle
 import com.musify.core.time.currentTimeMillis
+import com.musify.data.remote.custom.AuthorizedCustomCatalogProvider
 import com.musify.domain.model.AudioQualityPreference
+import com.musify.domain.model.DownloadEligibility
 import com.musify.domain.model.PlaybackAvailability
 import com.musify.domain.model.ProviderSource
 import com.musify.domain.model.ResolvedAudioSource
@@ -129,29 +131,47 @@ class AudioSourceResolverImpl(
 
         // 2. Determine whether incoming track is metadata-only, preview-only, expired, or full-length.
         // Treat legacy persisted yt://embed/ URIs as metadata-only so they resolve cleanly to ExoPlayer HTTPS audio.
-        val initialStream = resolveProviderUrl(track, qualityPreference)
+        val nowMs = clockMs()
+        val trackStreamExpired = track.streamExpiresAtMs != null &&
+            track.streamExpiresAtMs!! <= nowMs + DownloadEligibility.STREAM_EXPIRY_LEEWAY_MS
+        val customRefresh = resolveCustomTrackIfNeeded(
+            track = track,
+            forceRefresh = trackStreamExpired || isUrlRefused(track.streamUrl)
+        )
+        val effectiveTrack = customRefresh?.updatedTrack ?: track
+        val initialStream = when {
+            customRefresh != null -> customRefresh.urlResult
+            else -> resolveProviderUrl(effectiveTrack, qualityPreference)
+        }
         val initialError = (initialStream as? AppResult.Error)?.error
         val providerReportedStreamFailure = initialError is AppError.Unauthorized ||
             initialError is AppError.NotFound ||
-            initialError is AppError.StreamUnavailable
+            initialError is AppError.StreamUnavailable ||
+            initialError is AppError.ProviderUnavailable ||
+            initialError is AppError.ValidationError
         val rawCandidateUrl = when {
             initialStream is AppResult.Success -> initialStream.data
             providerReportedStreamFailure -> null
-            else -> track.streamUrl
+            trackStreamExpired -> null
+            else -> effectiveTrack.streamUrl
         }
         val candidateUrl = rawCandidateUrl?.takeUnless { it.startsWith("yt://embed/", ignoreCase = true) }
         val refusedCandidate = isUrlRefused(candidateUrl)
         val validUrl = candidateUrl?.takeIf { isValidStreamUrl(it) && !refusedCandidate }
-        val isInitialPreview = detectPreviewMismatch(track, validUrl, track.durationMs)
+        val effectiveExpiresAt = effectiveTrack.streamExpiresAtMs
+        val urlExpiredAfterResolve = effectiveExpiresAt != null && effectiveExpiresAt <= clockMs()
+        val isInitialPreview = detectPreviewMismatch(effectiveTrack, validUrl, effectiveTrack.durationMs)
         val isExpiredOrInvalid = providerReportedStreamFailure ||
             refusedCandidate ||
-            isProviderCoolingDown(track.provider) ||
-            (!candidateUrl.isNullOrBlank() && validUrl == null)
+            urlExpiredAfterResolve ||
+            isProviderCoolingDown(effectiveTrack.provider) ||
+            (!candidateUrl.isNullOrBlank() && validUrl == null) ||
+            (trackStreamExpired && validUrl == null)
 
         // 3. If metadata-only, preview-only, expired, or missing stream, search authorized full-track sources in parallel
         if (isInitialPreview || validUrl.isNullOrBlank() || isExpiredOrInvalid) {
             val matchedFull = withTimeoutOrNull(FULL_TRACK_RESOLVE_TIMEOUT_MS) {
-                findVerifiedFullLengthMatch(track, qualityPreference)
+                findVerifiedFullLengthMatch(effectiveTrack, qualityPreference)
             }
             if (matchedFull != null) {
                 putCachedFullTrack(track.id, matchedFull)
@@ -165,7 +185,7 @@ class AudioSourceResolverImpl(
         // Never downgrade a previously full-track source to a preview during transient errors/reconnects.
         if (allowPreviewFallback && validUrl.isNullOrBlank() && !isExpiredOrInvalid && previewFallbackSearchProvider != null) {
             val previewMatch = withTimeoutOrNull(PREVIEW_FALLBACK_TIMEOUT_MS) {
-                findAuthorizedPreviewFallback(track)
+                findAuthorizedPreviewFallback(effectiveTrack)
             }
             if (previewMatch != null) {
                 logResolution(track.id, previewMatch)
@@ -175,42 +195,45 @@ class AudioSourceResolverImpl(
 
         // 4. Validate direct track URL and classify honestly
         val result = when {
-            !validUrl.isNullOrBlank() && !isInitialPreview && !isExpiredOrInvalid && track.isStreamable -> {
-                val resolvedDur = (track.fullDurationMs ?: track.durationMs).coerceAtLeast(track.durationMs)
-                val cleanTrack = track.copy(
+            !validUrl.isNullOrBlank() && !isInitialPreview && !isExpiredOrInvalid && effectiveTrack.isStreamable -> {
+                val resolvedDur = (effectiveTrack.fullDurationMs ?: effectiveTrack.durationMs).coerceAtLeast(effectiveTrack.durationMs)
+                val cleanTrack = effectiveTrack.copy(
                     streamUrl = validUrl,
                     isPreviewOnly = false,
-                    isDownloadable = track.isDownloadable,
+                    isDownloadable = effectiveTrack.isDownloadable,
                     durationMs = resolvedDur,
+                    streamExpiresAtMs = effectiveExpiresAt,
                     attributionNote = null
                 )
                 val fullResult = ResolvedAudioSource(
                     trackId = track.id,
-                    matchedRecordingId = track.id,
-                    title = track.displayTitle,
-                    artistName = track.artistName,
-                    albumName = track.albumName,
-                    expectedDurationMs = track.fullDurationMs ?: track.durationMs,
+                    matchedRecordingId = effectiveTrack.id,
+                    title = effectiveTrack.displayTitle,
+                    artistName = effectiveTrack.artistName,
+                    albumName = effectiveTrack.albumName,
+                    expectedDurationMs = effectiveTrack.fullDurationMs ?: effectiveTrack.durationMs,
                     actualPlayableDurationMs = resolvedDur,
-                    sourceType = track.sourceType,
-                    providerSource = track.provider,
+                    sourceType = effectiveTrack.sourceType,
+                    providerSource = effectiveTrack.provider,
                     playbackUrl = validUrl,
                     isPreview = false,
                     availability = PlaybackAvailability.FULL_TRACK,
+                    expiresAtMs = effectiveExpiresAt,
                     validationNote = "Verified full-length source",
                     resolvedTrack = cleanTrack
                 )
                 putCachedFullTrack(track.id, fullResult)
                 fullResult
             }
-            !validUrl.isNullOrBlank() && !isExpiredOrInvalid && track.isStreamable && allowPreviewFallback -> {
+            !validUrl.isNullOrBlank() && !isExpiredOrInvalid && effectiveTrack.isStreamable && allowPreviewFallback -> {
                 // Legitimate 30s preview clip when no full-track alternative exists
-                val previewDur = track.durationMs.coerceAtMost(35_000L).takeIf { it > 0L } ?: 30_000L
-                val previewTrack = track.copy(
+                val previewDur = effectiveTrack.durationMs.coerceAtMost(35_000L).takeIf { it > 0L } ?: 30_000L
+                val previewTrack = effectiveTrack.copy(
                     streamUrl = validUrl,
                     isPreviewOnly = true,
                     isDownloadable = false,
                     durationMs = previewDur,
+                    streamExpiresAtMs = effectiveExpiresAt,
                     attributionNote = if (previewDur in 28_000L..32_000L) "30-second preview" else "${previewDur / 1000L}-second preview"
                 )
                 ResolvedAudioSource(
@@ -291,6 +314,12 @@ class AudioSourceResolverImpl(
                 return track.copy(streamUrl = refreshedUrl)
             }
         }
+        if (track.provider == ProviderSource.CUSTOM_CATALOG &&
+            track.streamExpiresAtMs != null &&
+            track.streamExpiresAtMs!! <= clockMs() + DownloadEligibility.STREAM_EXPIRY_LEEWAY_MS
+        ) {
+            resolveCustomTrackIfNeeded(track, forceRefresh = true)?.let { return it.updatedTrack }
+        }
         return track
     }
 
@@ -306,17 +335,20 @@ class AudioSourceResolverImpl(
         evictCachedTrack(track.id)
 
         // Delegate to the owning provider so any optional API key / fresh endpoint is applied
-        val providerFreshUrl = if (track.provider == ProviderSource.AUDIUS &&
-            track.streamUrl?.contains("cidstream", ignoreCase = true) == true
-        ) {
-            (resolveProviderUrl(track.copy(streamUrl = null), qualityPreference) as? AppResult.Success)?.data
-        } else {
-            (resolveProviderUrl(track, qualityPreference) as? AppResult.Success)?.data
-        }
-        val refreshed = if (!providerFreshUrl.isNullOrBlank()) {
-            track.copy(streamUrl = providerFreshUrl)
-        } else {
-            track
+        val refreshed = when {
+            track.provider == ProviderSource.CUSTOM_CATALOG -> {
+                // Let resolveForPlaybackInternal execute /resolve once to preserve exact HTTP error details.
+                track.copy(streamUrl = null)
+            }
+            track.provider == ProviderSource.AUDIUS &&
+                track.streamUrl?.contains("cidstream", ignoreCase = true) == true -> {
+                val url = (resolveProviderUrl(track.copy(streamUrl = null), qualityPreference) as? AppResult.Success)?.data
+                if (!url.isNullOrBlank()) track.copy(streamUrl = url) else track
+            }
+            else -> {
+                val url = (resolveProviderUrl(track, qualityPreference) as? AppResult.Success)?.data
+                if (!url.isNullOrBlank()) track.copy(streamUrl = url) else track
+            }
         }
         // Never silently downgrade a previously verified full-track source into a 30s preview on network/expiry recovery
         return resolveForPlaybackInternal(
@@ -324,6 +356,72 @@ class AudioSourceResolverImpl(
             qualityPreference = qualityPreference,
             allowPreviewFallback = !wasFullTrack
         )
+    }
+
+    private data class CustomTrackRefreshResult(
+        val updatedTrack: Track,
+        val urlResult: AppResult<String>
+    )
+
+    private suspend fun resolveCustomTrackIfNeeded(
+        track: Track,
+        forceRefresh: Boolean
+    ): CustomTrackRefreshResult? {
+        if (track.provider != ProviderSource.CUSTOM_CATALOG) return null
+        val customProvider = streamProviders.filterIsInstance<AuthorizedCustomCatalogProvider>().firstOrNull()
+            ?: return null
+        val existingUrl = track.streamUrl?.trim()
+        if (!forceRefresh && !existingUrl.isNullOrBlank() && isValidStreamUrl(existingUrl)) {
+            return null
+        }
+        if (isProviderCoolingDown(ProviderSource.CUSTOM_CATALOG)) {
+            return CustomTrackRefreshResult(
+                updatedTrack = track.copy(streamUrl = null),
+                urlResult = AppResult.Error(AppError.RateLimited(ProviderSource.CUSTOM_CATALOG.displayName))
+            )
+        }
+        val providerId = track.providerId.ifBlank { track.id.removePrefix("custom:") }
+        return when (val res = customProvider.resolveAuthorizedStream(providerId)) {
+            is AppResult.Success -> {
+                val dto = res.data
+                if (isUrlRefused(dto.streamUrl)) {
+                    CustomTrackRefreshResult(
+                        updatedTrack = track.copy(streamUrl = null),
+                        urlResult = AppResult.Error(AppError.StreamUnavailable("Previously refused stream URL skipped."))
+                    )
+                } else {
+                    val isPrev = dto.isPreviewOnly == true
+                    val isDl = !isPrev && when (dto.isDownloadable) {
+                        true -> true
+                        false -> false
+                        null -> track.isDownloadable && !track.isPreviewOnly
+                    }
+                    val durMs = dto.durationMs?.takeIf { it > 0L } ?: track.durationMs
+                    val updated = track.copy(
+                        streamUrl = dto.streamUrl,
+                        streamExpiresAtMs = dto.expiresAtMs,
+                        isPreviewOnly = isPrev,
+                        isDownloadable = isDl,
+                        durationMs = durMs,
+                        fullDurationMs = if (isPrev) null else durMs.takeIf { it > 0L } ?: track.fullDurationMs,
+                        attributionNote = if (isPrev) "30-second preview" else null
+                    )
+                    CustomTrackRefreshResult(
+                        updatedTrack = updated,
+                        urlResult = AppResult.Success(dto.streamUrl)
+                    )
+                }
+            }
+            is AppResult.Error -> {
+                if (res.error is AppError.RateLimited) {
+                    markProviderRateLimited(ProviderSource.CUSTOM_CATALOG)
+                }
+                CustomTrackRefreshResult(
+                    updatedTrack = track.copy(streamUrl = null),
+                    urlResult = res
+                )
+            }
+        }
     }
 
     override fun detectPreviewMismatch(
@@ -553,42 +651,80 @@ class AudioSourceResolverImpl(
             if (parsedTarget.cleanDisplayTitle.isNotBlank()) add(parsedTarget.cleanDisplayTitle)
         }
 
-        val candidates = fullProviders.flatMap { provider ->
-            queries.take(4).map { q ->
-                async {
-                    provider.searchTracks(q, SearchCategory.ALL, offset = 0, limit = 10)
-                        .getOrNull()
-                        .orEmpty()
+        // Prioritize authorized custom catalog ahead of open catalogs when configured.
+        val customProviders = fullProviders.filter { it.source == ProviderSource.CUSTOM_CATALOG }
+        val openProviders = fullProviders.filterNot { it.source == ProviderSource.CUSTOM_CATALOG }
+        val customMatch = if (customProviders.isNotEmpty()) {
+            val customCandidates = customProviders.flatMap { provider ->
+                queries.take(4).map { q ->
+                    async {
+                        provider.searchTracks(q, SearchCategory.ALL, offset = 0, limit = 10)
+                            .getOrNull()
+                            .orEmpty()
+                    }
                 }
-            }
-        }.awaitAll().flatten().distinctBy { "${it.provider}:${it.providerId}" }
+            }.awaitAll().flatten().distinctBy { "${it.provider}:${it.providerId}" }
+            selectBestMatchingCandidate(target, customCandidates)
+        } else {
+            null
+        }
 
-        val bestCandidate = selectBestMatchingCandidate(target, candidates) ?: return@coroutineScope null
-        val urlRes = resolveProviderUrl(bestCandidate, qualityPreference)
-        val resolvedUrl = ((urlRes as? AppResult.Success)?.data ?: bestCandidate.streamUrl)
-            ?.takeIf { isValidStreamUrl(it) }
+        val bestCandidate = customMatch ?: run {
+            val openCandidates = openProviders.flatMap { provider ->
+                queries.take(4).map { q ->
+                    async {
+                        provider.searchTracks(q, SearchCategory.ALL, offset = 0, limit = 10)
+                            .getOrNull()
+                            .orEmpty()
+                    }
+                }
+            }.awaitAll().flatten().distinctBy { "${it.provider}:${it.providerId}" }
+            selectBestMatchingCandidate(target, openCandidates)
+        } ?: return@coroutineScope null
+
+        val candExpired = bestCandidate.streamExpiresAtMs != null &&
+            bestCandidate.streamExpiresAtMs!! <= clockMs() + DownloadEligibility.STREAM_EXPIRY_LEEWAY_MS
+        val refreshedCustom = if (bestCandidate.provider == ProviderSource.CUSTOM_CATALOG &&
+            (candExpired || isUrlRefused(bestCandidate.streamUrl))
+        ) {
+            resolveCustomTrackIfNeeded(bestCandidate.copy(streamUrl = null), forceRefresh = true)
+        } else {
+            null
+        }
+        val effectiveCandidate = refreshedCustom?.updatedTrack ?: bestCandidate
+        val urlRes = refreshedCustom?.urlResult ?: resolveProviderUrl(effectiveCandidate, qualityPreference)
+        val resolvedUrl = when (urlRes) {
+            is AppResult.Success -> urlRes.data
+            is AppResult.Error -> return@coroutineScope null
+            null -> effectiveCandidate.streamUrl
+        }?.takeIf { isValidStreamUrl(it) && !isUrlRefused(it) }
             ?: return@coroutineScope null
-        if (detectPreviewMismatch(bestCandidate, resolvedUrl, bestCandidate.durationMs)) {
+        if (detectPreviewMismatch(effectiveCandidate, resolvedUrl, effectiveCandidate.durationMs)) {
             return@coroutineScope null
         }
 
-        val upgraded = mergePreservingCatalogMetadata(original = target, fullCandidate = bestCandidate, resolvedUrl = resolvedUrl)
+        val upgraded = mergePreservingCatalogMetadata(
+            original = target,
+            fullCandidate = effectiveCandidate,
+            resolvedUrl = resolvedUrl
+        )
         MusifyLogger.i(
             "MusifySourceResolver",
-            "ALTERNATIVE_SOURCE_FOUND reqId=${track.id} matchedId=${bestCandidate.id} src=${bestCandidate.provider} dur=${bestCandidate.durationMs}ms"
+            "ALTERNATIVE_SOURCE_FOUND reqId=${track.id} matchedId=${effectiveCandidate.id} src=${effectiveCandidate.provider} dur=${effectiveCandidate.durationMs}ms"
         )
         ResolvedAudioSource(
             trackId = track.id,
-            matchedRecordingId = bestCandidate.id,
+            matchedRecordingId = effectiveCandidate.id,
             title = upgraded.displayTitle,
             artistName = upgraded.artistName,
             albumName = upgraded.albumName,
             expectedDurationMs = track.fullDurationMs ?: track.durationMs,
-            actualPlayableDurationMs = bestCandidate.durationMs,
+            actualPlayableDurationMs = effectiveCandidate.durationMs,
             sourceType = upgraded.sourceType,
-            providerSource = bestCandidate.provider,
+            providerSource = effectiveCandidate.provider,
             playbackUrl = resolvedUrl,
             isPreview = false,
+            expiresAtMs = effectiveCandidate.streamExpiresAtMs,
             fallbackAttempted = true,
             availability = PlaybackAvailability.FULL_TRACK,
             validationNote = "Upgraded via strict cross-provider match",
@@ -622,6 +758,7 @@ class AudioSourceResolverImpl(
             if (!isValidStreamUrl(cand.streamUrl.orEmpty())) return@mapNotNull null
             if (cand.isPreviewOnly || !cand.provider.supportsFullStream) return@mapNotNull null
             if (cand.durationMs in 1L..45_000L) return@mapNotNull null
+            if (AuthorizedCustomCatalogProvider.isKnownPreviewUrl(cand.streamUrl.orEmpty())) return@mapNotNull null
             if (PREVIEW_URL_PATTERN.containsMatchIn(cand.streamUrl.orEmpty())) return@mapNotNull null
 
             val score = scoreCandidateMatch(
@@ -836,6 +973,7 @@ class AudioSourceResolverImpl(
         }
 
         if (cand.provider == ProviderSource.LOCAL) score += 10
+        if (cand.provider == ProviderSource.CUSTOM_CATALOG) score += 12
         if (enforceFullDuration && cand.isDownloadable) score += 5
         return score
     }
@@ -888,7 +1026,9 @@ class AudioSourceResolverImpl(
             externalStoreUrl = original.externalStoreUrl ?: fullCandidate.externalStoreUrl,
             artwork = bestArtwork,
             streamUrl = resolvedUrl,
+            streamExpiresAtMs = fullCandidate.streamExpiresAtMs,
             isPreviewOnly = false,
+            isDownloadable = fullCandidate.isDownloadable,
             fullDurationMs = fullCandidate.durationMs.takeIf { it > 0L } ?: original.fullDurationMs,
             attributionNote = null
         )

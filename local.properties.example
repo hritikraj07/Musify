@@ -9,8 +9,17 @@ YOULYPLUS_BASE_URL=
 DISCOGS_TOKEN=
 # YouTube Data API v3 key for metadata discovery & trending charts:
 YOUTUBE_API_KEY=YOUR_API_KEY_HERE
-# Optional authorized custom audio streaming backend base URL (expects GET /search?q=<query>):
+# Optional authorized custom audio streaming backend base URL & Bearer API key.
+# Contract:
+#   GET {AUDIO_API_BASE_URL}/search?q=<query>&limit=<n>&offset=<offset>
+#       -> { "results": [{ "id", "title", "artist", "album", "durationMs", "streamUrl", "isrc",
+#                          "language", "codec", "bitrateKbps", "isDownloadable", "isPreviewOnly", "expiresAtMs" }],
+#            "total": <n>, "hasMore": <bool> }
+#   GET {AUDIO_API_BASE_URL}/resolve?id=<providerTrackId>
+#       -> { "id", "streamUrl", "expiresAtMs", "isDownloadable", "isPreviewOnly" }
+# Note: Static keys in APKs are inspectable; prefer short-lived/user-scoped tokens for distributed builds.
 AUDIO_API_BASE_URL=
+AUDIO_API_KEY=
 
 # Email OTP Auth Backend base URL reachable from app/emulator (e.g. http://10.0.2.2:8080 for Android emulator):
 AUTH_BACKEND_BASE_URL=

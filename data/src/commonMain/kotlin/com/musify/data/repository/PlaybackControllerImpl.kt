@@ -340,6 +340,13 @@ class PlaybackControllerImpl(
         }
         val url = track.streamUrl?.trim().orEmpty()
         if (url.isEmpty()) return null
+        val expiresAt = track.streamExpiresAtMs
+        if (expiresAt != null && expiresAt <= currentTimeMillis() + com.musify.domain.model.DownloadEligibility.STREAM_EXPIRY_LEEWAY_MS) {
+            return null
+        }
+        if (com.musify.data.remote.custom.AuthorizedCustomCatalogProvider.isKnownPreviewUrl(url)) {
+            return null
+        }
         val isImmediateScheme = url.startsWith("file://", ignoreCase = true) ||
             url.startsWith("content://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true) ||

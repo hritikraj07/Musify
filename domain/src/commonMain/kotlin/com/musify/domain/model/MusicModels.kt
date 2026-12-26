@@ -136,7 +136,8 @@ data class Track(
     val fullDurationMs: Long? = null,
     val chartRank: Int? = null,
     val language: String? = null,
-    val isrc: String? = null
+    val isrc: String? = null,
+    val streamExpiresAtMs: Long? = null
 )
 
 const val YOUTUBE_EMBED_SCHEME = "yt://embed/"

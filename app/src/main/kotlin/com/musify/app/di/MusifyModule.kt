@@ -142,7 +142,8 @@ val musifyAppModule = module {
     single {
         AuthorizedCustomCatalogProvider(
             httpClient = get(),
-            baseUrlProvider = { BuildConfig.AUDIO_API_BASE_URL }
+            baseUrlProvider = { BuildConfig.AUDIO_API_BASE_URL },
+            apiKeyProvider = { BuildConfig.AUDIO_API_KEY }
         )
     }
     single {

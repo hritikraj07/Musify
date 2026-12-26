@@ -81,7 +81,8 @@ class PureAudioAndDownloadedPlaylistTest {
         val t = res.data.single()
         assertEquals("https://cdn.example.com/audio/soniyo.m4a", t.streamUrl)
         assertEquals(328_000L, t.durationMs)
-        assertTrue(t.isDownloadable)
+        // Missing isDownloadable strictly defaults to false until explicitly permitted by backend.
+        assertFalse(t.isDownloadable)
         assertFalse(t.isPreviewOnly)
         assertEquals(TrackSourceType.STREAMING, t.sourceType)
     }

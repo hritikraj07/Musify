@@ -9,6 +9,7 @@ import com.musify.core.result.AppResult
 import com.musify.core.security.Sha256
 import com.musify.data.remote.MusifyJson
 import com.musify.domain.model.AudioQualityPreference
+import com.musify.domain.model.DownloadEligibility
 import com.musify.domain.model.DownloadIntegrityReport
 import com.musify.domain.model.DownloadRecord
 import com.musify.domain.model.DownloadStatus
@@ -375,9 +376,8 @@ class AndroidDownloadRepository(
         var resolvedUrl = originalTrack.streamUrl
 
         try {
-            val needsResolution = resolvedUrl.isNullOrBlank() ||
-                originalTrack.isPreviewOnly ||
-                !originalTrack.isDownloadable
+            val eligibility = DownloadEligibility.evaluate(originalTrack, System.currentTimeMillis())
+            val needsResolution = eligibility != DownloadEligibility.Decision.Eligible
 
             if (needsResolution) {
                 val resolver = sourceResolverProvider?.invoke()
@@ -399,6 +399,7 @@ class AndroidDownloadRepository(
                             albumName = originalTrack.albumName ?: candidate.albumName,
                             artwork = if (originalTrack.artwork.bestForFullScreen() != null) originalTrack.artwork else candidate.artwork,
                             streamUrl = res.playbackUrl,
+                            streamExpiresAtMs = res.expiresAtMs ?: candidate.streamExpiresAtMs,
                             isDownloadable = true,
                             isPreviewOnly = false
                         )

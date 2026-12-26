@@ -327,10 +327,12 @@ fun MusifyTrackOptionsSheet(
                         track.versionTag?.let { add("Version" to it.label) }
                         add(
                             "Availability" to when {
-                                track.sourceType == TrackSourceType.DOWNLOADED -> "Saved offline"
-                                track.sourceType == TrackSourceType.LOCAL -> "Local file"
-                                track.isPreviewOnly -> "30-second preview"
-                                else -> "Full stream"
+                                track.sourceType == TrackSourceType.DOWNLOADED -> "Downloaded"
+                                track.sourceType == TrackSourceType.LOCAL -> "Local File"
+                                track.isPreviewOnly || !track.provider.supportsFullStream -> "Preview Only"
+                                !track.isStreamable -> "Temporarily Unavailable"
+                                track.streamUrl.isNullOrBlank() -> "Temporarily Unavailable"
+                                else -> "Full Track"
                             }
                         )
                         track.quality?.label?.takeIf { it.isNotBlank() }?.let { add("Audio" to it) }

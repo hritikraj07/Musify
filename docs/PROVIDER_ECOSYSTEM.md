@@ -33,6 +33,7 @@ All audio playback flows through Musify's single shared **Media3 ExoPlayer** eng
 | **ccMixter** (`ccmixter.org/api/query`) | Search, New, Full Audio | **Yes** (CC MP3 tracks) | **Yes** (CC terms) | **No** | Queries with `dataview=links_dl&format=json` | [ccMixter](https://ccmixter.org) (Creative Commons) |
 | **Jamendo** (`api.jamendo.com/v3.0`) | Search, Popular, New, Full Audio | **Yes** (CC catalog) | Track flag (`audiodownload_allowed`) | **Yes** (`JAMENDO_CLIENT_ID`) | Gracefully disabled until configured | [Jamendo API](https://developer.jamendo.com/v3.0) (CC / Developer Terms) |
 | **Internet Archive** (`archive.org`) | Search, Public Domain Full Audio | **Yes** (open collections) | **Yes** (MP3 files) | **No** | Public archive etiquette; skips `<20s` files | [internetarchive](https://github.com/internetarchive) (Public domain / CC per item) |
+| **Authorized Custom Backend** (`AUDIO_API_BASE_URL`) | Search, Full Audio, Signed URL Refresh | **Yes** (when backend supplies licensed audio) | **Strict flag** (`isDownloadable == true` & non-preview; default `false`) | Optional (`AUDIO_API_KEY` Bearer) | Disabled gracefully when blank; never logs secrets | Self-hosted / licensed backend contract below |
 | **Radio Browser** (`de1.api.radio-browser.info/json`) | Live Internet Radio (IN & global) | **Live stream** (`durationMs = 0`) | **No** | **No** | Requires `User-Agent`; HTTPS-only filtered | [radio-browser](https://www.radio-browser.info) (`GPL-3.0` / public database) |
 | **MusicBrainz + Cover Art Archive** | Metadata Enricher, ISRC, Artwork | No (metadata/art) | No | **No** | **Strict 1 req/sec** (`Mutex` paced) + meaningful `User-Agent` | [metabrainz](https://github.com/metabrainz) (Core data `CC0`) |
 | **ListenBrainz** (`api.listenbrainz.org/1`) | Fresh Releases, Similar Artists, Top Recordings | No (discovery) | No | **No** (public reads) | Meaningful `User-Agent`; token only for submissions | [metabrainz/listenbrainz-server](https://github.com/metabrainz/listenbrainz-server) (`GPL-2.0` / public data) |
@@ -65,10 +66,34 @@ AUDIUS_API_KEY=         # Optional higher rate limits on Audius
 MUSIXMATCH_API_KEY=     # Enables licensed Musixmatch lyrics
 YOULYPLUS_BASE_URL=     # Optional self-hosted/custom LyricsPlus base URL
 DISCOGS_TOKEN=          # Enables Discogs release metadata & artwork (60 req/min)
+AUDIO_API_BASE_URL=     # Optional authorized custom streaming backend base URL
+AUDIO_API_KEY=          # Optional Bearer token for AUDIO_API_BASE_URL (avoid static secrets in public APKs)
 AUTH_BACKEND_BASE_URL=  # Optional :backend-auth OTP server base URL
 ```
 
 Missing optional keys disable only that individual provider without blocking app startup, search, or playback.
+
+---
+
+## Authorized Custom Backend Contract (`AuthorizedCustomCatalogProvider`)
+
+Open catalogs (`Free To Use`, `Audius`, `Jamendo`, `Internet Archive`) do not legally carry most commercial Bollywood, Punjabi, or major-label international recordings. To play full-length licensed recordings or your own legally owned personal library, configure `AUDIO_API_BASE_URL` (and optional `AUDIO_API_KEY`) in gitignored `local.properties`:
+
+1. **Search endpoint:** `GET {AUDIO_API_BASE_URL}/search?q={query}&limit={n}&offset={offset}`
+   - Optional header when `AUDIO_API_KEY` is non-blank: `Authorization: Bearer <token>`
+   - Response JSON (`results`, `items`, or `data`):
+     - `id`, `title` (or `name`), `artist`, `album`, `durationMs` (or `durationSec`), `artworkUrl`, `streamUrl` (direct `http://` or `https://`), `codec`, `bitrateKbps`, `language`, `isrc`
+     - `isDownloadable` (`Boolean?` — **defaults to `false` when omitted**; explicit `false` blocks downloads; preview tracks are never downloadable)
+     - `isPreviewOnly` (`Boolean` — default `false`; known preview hosts/patterns are coerced to `true`)
+     - `expiresAtMs` (`Long?` — epoch ms; triggers automatic refresh 30s before expiry)
+     - Optional pagination fields: `total`, `hasMore`
+2. **Stream refresh endpoint:** `GET {AUDIO_API_BASE_URL}/resolve?id={providerTrackId}`
+   - Returns `{ "id", "streamUrl", "expiresAtMs", "isDownloadable", "isPreviewOnly", "durationMs" }`
+   - Returned `id` must match the requested `providerTrackId` when present; mismatched IDs, expired timestamps, non-HTTP URLs, and preview URLs are rejected safely without retry loops (30s per-track cooldown on 401/403/404/invalid payloads).
+3. **HTTP status handling:** `401`/`403` → `Unauthorized`, `404` → `NotFound`, `429` → `RateLimited` (respects `Retry-After` and triggers provider cooldown), `5xx` → `ProviderUnavailable`.
+4. **Offline download support:** Streams must support HTTP `Accept-Ranges: bytes` (206 Partial Content) for pause/resume in `AndroidDownloadRepository`.
+5. **Security note:** Any `AUDIO_API_KEY` embedded via `BuildConfig` into a distributed APK can be extracted by reverse engineering. Use short-lived user-scoped tokens or server-side authentication for production distribution.
+6. **Testing with your own library:** Point `AUDIO_API_BASE_URL` at a local server serving legally owned MP3/M4A files (e.g., `http://10.0.2.2:<port>` on the Android emulator) with `isDownloadable: true` only for files you own and authorize for offline caching.
 
 ---
 
